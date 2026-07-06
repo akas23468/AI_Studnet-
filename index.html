@@ -1,0 +1,2551 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>LearnPulse — AI Student Helper</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  /*
+    ================================================================
+    COMBINED SINGLE-FILE APP  —  LearnPulse
+    ================================================================
+    No login / signup / passwords anywhere in this app. Every visitor
+    gets an automatic, private, cookie-based session from the backend
+    the first time they open the page (see app.py's get_session_id()).
+    This file has two client-side "screens" swapped by JS — no page
+    reloads, no auth screen.
+
+    FLOW:  Dashboard (default) <-> Complete Profile
+
+    BACKEND CONTRACT (matches app.py):
+      POST /api/profile        { basic, academic, attendance, assignments,
+                                  coding_skills, projects, internship,
+                                  technical_skills, certifications,
+                                  soft_skills, career_goal, study_habits,
+                                  placement_readiness, extra_activities }
+                                -> 200 { ok:true }
+      GET  /api/profile-status -> { profile_complete, completion_pct }
+      GET  /api/profile        -> { has_profile, data, completion_pct, profile_complete }
+      GET  /api/metrics    -> { org, updated, data: { <domain_key>: {
+                                  domain, metrics: {name:[7 values]}, notes:[...] } } }
+      GET  /api/anomalies  -> { anomalies: [ {domain, metric, baseline, recent, pct_change, direction} ] }
+      POST /api/chat       -> { message } => { answer, domains_used }
+      POST /api/insights   -> { domain? } => { insights: [ {title, insight, recommendation, severity} ] }
+
+      Feature 2:
+      POST /api/predict-performance  { attendance_pct, assignment_marks,
+                                        quiz_marks, internal_marks,
+                                        previous_gpa, coding_activity,
+                                        project_completion_pct, study_hours }
+                                -> 200 { predicted_score, predicted_gpa,
+                                         tier, factor_breakdown, narration }
+      If this endpoint isn't reachable, the app computes the prediction
+      locally in the browser using the same transparent weighted formula
+      (see runPrediction() below) so the feature still works.
+
+      Feature 3:
+      POST /api/study-plan { subjects, weak_topics, exam_date, exam_days,
+                              attendance_pct, college_start, college_end }
+                                -> 200 { ok:true, narration }
+      The actual day-by-day schedule is built entirely client-side (see
+      buildStudyPlan()) so it renders instantly; this endpoint only adds
+      an AI-narrated prioritization tip on top of it. If unreachable, a
+      rule-based tip is used instead so the planner still works.
+  */
+  :root{
+    --ink-950:#0a0f1a; --ink-900:#0d1420; --surface:#141d2e; --surface-2:#1a2436;
+    --hairline:#263049; --text-hi:#eef1f7; --text-mid:#a9b2c7; --text-low:#6d7791;
+    --gold:#e6b34d; --teal:#39c2a0; --coral:#e8615d; --violet:#9b8ff5;
+    --font-display:'Space Grotesk', sans-serif; --font-body:'Inter', sans-serif; --font-mono:'JetBrains Mono', monospace;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{
+    background:
+      radial-gradient(circle at 12% 0%, #121d30 0%, transparent 45%),
+      radial-gradient(circle at 92% 8%, #101a2c 0%, transparent 40%),
+      var(--ink-900);
+    color:var(--text-hi); font-family:var(--font-body); min-height:100vh;
+  }
+  .screen{display:none;}
+  .screen.active{display:block;}
+
+  /* ---------- shared header ---------- */
+  header.top{
+    display:flex;align-items:center;justify-content:space-between;padding:20px 28px;
+    border-bottom:1px solid var(--hairline);
+    flex-wrap:wrap;gap:10px;
+  }
+  .brand{display:flex;align-items:center;gap:12px;}
+  .brand .mark{
+    width:36px;height:36px;border-radius:9px;
+    background:conic-gradient(from 210deg, var(--gold), var(--teal), var(--violet), var(--gold));
+    display:flex;align-items:center;justify-content:center;
+    font-family:var(--font-display);font-weight:700;color:var(--ink-950);font-size:15px;
+    flex-shrink:0;
+  }
+  .brand h1{font-family:var(--font-display);font-size:19px;font-weight:600;margin:0;}
+  .brand .tag{font-size:12px;color:var(--text-low);font-family:var(--font-mono);text-transform:uppercase;letter-spacing:.5px;}
+
+  /* ---------- dashboard <-> profile tab switcher ---------- */
+  .dash-tabbar{display:flex;gap:6px;padding:14px 28px 0;flex-wrap:wrap;}
+  .dash-tab{
+    font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:.4px;
+    color:var(--text-mid);padding:9px 16px;border-radius:8px 8px 0 0;cursor:pointer;
+    border:1px solid transparent;border-bottom:none;
+  }
+  .dash-tab:hover{color:var(--text-hi);}
+  .dash-tab.active{color:var(--gold);background:var(--surface);border-color:var(--hairline);}
+  .dash-panel{display:none;}
+  .dash-panel.active{display:block;}
+
+  /* ---------- My Profile dashboard ---------- */
+  /* CHANGE: single-column stack instead of a 2-column grid, so every
+     card reads top-to-bottom on any screen size (phone, tablet, laptop). */
+  .profile-dash-grid{display:flex;flex-direction:column;gap:14px;margin-top:24px;}
+  .profile-dash-card{border:1px solid var(--hairline);background:var(--surface);border-radius:12px;padding:18px;}
+  .profile-dash-card.full{grid-column:unset;}
+  .profile-dash-card h4{font-family:var(--font-display);font-size:14.5px;margin:0 0 12px;display:flex;align-items:center;gap:8px;}
+  .profile-dash-card .pd-row{display:flex;justify-content:space-between;font-size:12.5px;padding:6px 0;border-bottom:1px solid var(--hairline);gap:10px;}
+  .profile-dash-card .pd-row:last-child{border-bottom:none;}
+  .profile-dash-card .pd-row .k{color:var(--text-low);font-family:var(--font-mono);}
+  .profile-dash-card .pd-row .v{color:var(--text-hi);text-align:right;}
+  .profile-dash-card .pd-badges{display:flex;flex-wrap:wrap;gap:6px;}
+  .profile-dash-card .pd-badge{
+    font-family:var(--font-mono);font-size:11px;color:var(--violet);border:1px solid var(--hairline);
+    border-radius:20px;padding:4px 10px;background:var(--ink-950);
+  }
+  .profile-dash-card .pd-bar-row{margin-bottom:9px;}
+  .profile-dash-card .pd-bar-label{display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-mid);font-family:var(--font-mono);margin-bottom:4px;}
+  .profile-dash-card .pd-bar-track{height:6px;background:var(--surface-2);border-radius:4px;overflow:hidden;}
+  .profile-dash-card .pd-bar-fill{height:100%;border-radius:4px;background:var(--teal);}
+
+  /* Persistent "Edit / Complete Profile" bar shown at the top of the
+     My Profile tab at all times (not just when the profile is empty). */
+  .profile-dash-topbar{
+    display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;
+    border:1px solid var(--hairline);background:var(--surface);border-radius:12px;
+    padding:16px 18px;margin-top:20px;
+  }
+  .profile-dash-topbar .txt h4{font-family:var(--font-display);font-size:15px;margin:0 0 4px;}
+  .profile-dash-topbar .txt p{font-size:12.5px;color:var(--text-mid);margin:0;}
+
+  /* ---------- shared form basics ---------- */
+  .field{margin-bottom:14px;}
+  .field label{display:block;font-size:12px;color:var(--text-mid);margin-bottom:6px;
+    font-family:var(--font-mono);text-transform:uppercase;letter-spacing:.3px;}
+  input[type=text], input[type=email], input[type=tel], input[type=number],
+  input[type=password], input[type=date], input[type=time], input[type=range], select{
+    width:100%;background:var(--ink-950);border:1px solid var(--hairline);color:var(--text-hi);
+    padding:11px 12px;border-radius:8px;font-size:13.5px;font-family:var(--font-body);
+  }
+  input:focus, select:focus{outline:none;border-color:var(--gold);}
+  input[readonly]{color:var(--text-low);}
+  input[type=range]{padding:0;accent-color:var(--gold);height:6px;}
+
+  .btn{background:var(--gold);color:var(--ink-950);border:none;padding:12px 22px;border-radius:8px;
+    font-family:var(--font-display);font-weight:600;font-size:13.5px;cursor:pointer;white-space:nowrap;}
+  .btn:hover{filter:brightness(1.08);}
+  .btn:disabled{opacity:.55;cursor:default;}
+  .btn.ghost, .btn.secondary{background:transparent;border:1px solid var(--hairline);color:var(--text-hi);}
+
+  /*
+    FIX: on touch devices, a tap on any of these elements could be interpreted
+    by the browser as the start of a text-selection / long-press gesture
+    instead of a plain tap — which shows selection "handles" on the label and
+    swallows the click, so buttons could silently do nothing. Disabling
+    native selection + callout + zoom-gestures on these interactive controls
+    makes taps register as clicks reliably.
+  */
+  .btn, .tab, .check-item, .goal-item, .star, .ask-chip, .step-dot, .brand, header.top{
+    -webkit-user-select:none; -moz-user-select:none; user-select:none;
+    -webkit-touch-callout:none; touch-action:manipulation;
+  }
+
+  .alert{padding:11px 13px;border-radius:8px;font-size:13px;margin-bottom:16px;display:none;
+    background:rgba(232,97,93,.12);border:1px solid rgba(232,97,93,.35);color:var(--coral);}
+
+  /* CHANGE: form grids collapse to one column below 640px so the wizard
+     is comfortable to fill on a phone, and stay multi-column on wider
+     screens (tablet/laptop) where there's room. */
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+  .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px;}
+  @media (max-width: 640px){
+    .grid2, .grid3{grid-template-columns:1fr;}
+  }
+
+  /* ================================================================
+     SCREEN — COMPLETE PROFILE (14-step wizard)
+     ================================================================ */
+  #screen-profile .wrap{max-width:760px;margin:0 auto;padding:30px 24px 80px;}
+  #screen-profile .intro{margin-bottom:24px;}
+  #screen-profile .intro h2{font-family:var(--font-display);font-size:23px;margin:0 0 6px;}
+  #screen-profile .intro p{color:var(--text-mid);font-size:13.5px;margin:0;line-height:1.5;}
+
+  #screen-profile .progress-wrap{margin-bottom:28px;}
+  #screen-profile .progress-bar{height:6px;background:var(--surface);border-radius:4px;overflow:hidden;margin-bottom:8px;}
+  #screen-profile .progress-fill{height:100%;background:linear-gradient(90deg, var(--gold), var(--teal));border-radius:4px;transition:width .3s ease;}
+  #screen-profile .progress-label{font-family:var(--font-mono);font-size:11.5px;color:var(--text-low);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;}
+
+  #screen-profile .step{
+    display:none;border:1px solid var(--hairline);background:var(--surface);border-radius:12px;padding:26px;
+    animation:fade .25s ease;
+  }
+  #screen-profile .step.active{display:block;}
+  @keyframes fade{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:translateY(0);}}
+  #screen-profile .step h3{font-family:var(--font-display);font-size:17px;margin:0 0 4px;}
+  #screen-profile .step .step-sub{color:var(--text-low);font-size:12.5px;margin:0 0 20px;}
+
+  #screen-profile .check-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;}
+  #screen-profile .check-item{
+    display:flex;align-items:center;gap:8px;background:var(--ink-950);border:1px solid var(--hairline);
+    border-radius:8px;padding:9px 11px;font-size:13px;cursor:pointer;
+  }
+  #screen-profile .check-item:hover{border-color:var(--gold);}
+  #screen-profile .check-item input{width:auto;margin:0;accent-color:var(--gold);}
+  @media (max-width: 640px){
+    #screen-profile .check-grid{grid-template-columns:1fr 1fr;}
+  }
+  @media (max-width: 420px){
+    #screen-profile .check-grid{grid-template-columns:1fr;}
+  }
+
+  #screen-profile .rating-row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--hairline);gap:10px;flex-wrap:wrap;}
+  #screen-profile .rating-row:last-child{border-bottom:none;}
+  #screen-profile .rating-row .rlabel{font-size:13.5px;color:var(--text-hi);}
+  #screen-profile .stars{display:flex;gap:4px;}
+  #screen-profile .star{width:26px;height:26px;border-radius:6px;border:1px solid var(--hairline);background:var(--ink-950);
+    color:var(--text-low);display:flex;align-items:center;justify-content:center;font-size:12px;cursor:pointer;font-family:var(--font-mono);}
+  #screen-profile .star.active{background:var(--gold);color:var(--ink-950);border-color:var(--gold);}
+
+  #screen-profile .goal-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;}
+  #screen-profile .goal-item{
+    background:var(--ink-950);border:1px solid var(--hairline);border-radius:9px;padding:12px;text-align:center;
+    font-size:13px;cursor:pointer;
+  }
+  #screen-profile .goal-item:hover{border-color:var(--gold);}
+  #screen-profile .goal-item.active{border-color:var(--gold);background:rgba(230,179,77,.08);color:var(--gold);}
+  @media (max-width: 640px){
+    #screen-profile .goal-grid{grid-template-columns:1fr 1fr;}
+  }
+  @media (max-width: 420px){
+    #screen-profile .goal-grid{grid-template-columns:1fr;}
+  }
+
+  #screen-profile .nav-row{display:flex;justify-content:space-between;margin-top:22px;gap:10px;}
+  #screen-profile .step-dots{display:flex;gap:5px;margin-top:14px;flex-wrap:wrap;}
+  #screen-profile .step-dot{width:7px;height:7px;border-radius:50%;background:var(--hairline);}
+  #screen-profile .step-dot.done{background:var(--teal);}
+  #screen-profile .step-dot.current{background:var(--gold);}
+
+  #screen-profile .overlay{
+    position:fixed;inset:0;background:rgba(10,15,26,.88);display:none;align-items:center;justify-content:center;
+    flex-direction:column;gap:14px;z-index:50;
+  }
+  #screen-profile .overlay.show{display:flex;}
+  #screen-profile .spinner{width:34px;height:34px;border-radius:50%;border:3px solid var(--hairline);border-top-color:var(--gold);animation:spin 0.8s linear infinite;}
+  @keyframes spin{to{transform:rotate(360deg);}}
+  #screen-profile .overlay p{font-family:var(--font-mono);font-size:13px;color:var(--text-mid);text-align:center;padding:0 20px;}
+
+  /* ================================================================
+     SCREEN — DASHBOARD
+     ================================================================ */
+  #screen-dashboard .wrap{max-width:1040px;margin:0 auto;padding:30px 24px 90px;}
+
+  #screen-dashboard .hero{margin-bottom:30px;}
+  #screen-dashboard .hero h2{font-family:var(--font-display);font-size:24px;margin:0 0 6px;}
+  #screen-dashboard .hero p{color:var(--text-mid);font-size:13.5px;line-height:1.55;max-width:640px;margin:0 0 20px;}
+
+  /* CHANGE: "how it works" cards now stack in a single column, in
+     reading order 01 -> 04, on every screen size. */
+  #screen-dashboard .how-grid{display:flex;flex-direction:column;gap:12px;}
+  #screen-dashboard .how-card{border:1px solid var(--hairline);background:var(--surface);border-radius:12px;padding:16px;}
+  #screen-dashboard .how-card .step-no{font-family:var(--font-mono);font-size:11px;color:var(--gold);letter-spacing:.4px;margin-bottom:8px;}
+  #screen-dashboard .how-card h4{font-family:var(--font-display);font-size:14.5px;margin:0 0 6px;}
+  #screen-dashboard .how-card p{color:var(--text-mid);font-size:12.5px;line-height:1.5;margin:0;}
+
+  #screen-dashboard .section{margin-bottom:30px;}
+  #screen-dashboard .section-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;gap:12px;flex-wrap:wrap;}
+  #screen-dashboard .section-head h3{font-family:var(--font-display);font-size:16px;margin:0;}
+  #screen-dashboard .section-head .sub{color:var(--text-low);font-size:12px;font-family:var(--font-mono);}
+  #screen-dashboard .section-head .badge{
+    font-family:var(--font-mono);font-size:10px;color:var(--ink-950);background:var(--teal);
+    padding:3px 8px;border-radius:20px;text-transform:uppercase;letter-spacing:.4px;font-weight:600;
+  }
+
+  /* CHANGE: domain cards (Overview) now stack one below the other
+     instead of a 2-column grid. */
+  #screen-dashboard .domain-grid{display:flex;flex-direction:column;gap:14px;}
+  #screen-dashboard .domain-card{border:1px solid var(--hairline);background:var(--surface);border-radius:12px;padding:18px;}
+  #screen-dashboard .domain-card .dtitle{font-family:var(--font-display);font-size:14.5px;margin:0 0 12px;display:flex;align-items:center;gap:8px;}
+  #screen-dashboard .domain-card .dtitle .dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;}
+  /* Mini-stats: 2-up on wider screens, single column on narrow phones */
+  #screen-dashboard .mini-stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;}
+  #screen-dashboard .mini-stat{background:var(--ink-950);border:1px solid var(--hairline);border-radius:8px;padding:10px 12px;min-width:0;}
+  #screen-dashboard .mini-stat .label{font-family:var(--font-mono);font-size:10px;color:var(--text-low);text-transform:uppercase;letter-spacing:.3px;margin-bottom:5px;}
+  #screen-dashboard .mini-stat .val-row{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap;}
+  #screen-dashboard .mini-stat .val{font-family:var(--font-display);font-size:16.5px;font-weight:600;}
+  #screen-dashboard .mini-stat .delta{font-family:var(--font-mono);font-size:10.5px;}
+  #screen-dashboard .delta.up{color:var(--teal);} #screen-dashboard .delta.down{color:var(--coral);}
+  #screen-dashboard .domain-card .note{color:var(--text-mid);font-size:12px;line-height:1.5;border-top:1px solid var(--hairline);padding-top:10px;}
+  #screen-dashboard .spark{display:block;margin:2px 0 0;max-width:100%;}
+
+  #screen-dashboard .anomaly-strip{display:flex;flex-direction:column;gap:10px;}
+  #screen-dashboard .anomaly-chip{
+    display:flex;align-items:center;gap:8px;border-radius:9px;padding:9px 13px;font-size:12.5px;
+    background:var(--surface);border:1px solid var(--hairline);
+  }
+  #screen-dashboard .anomaly-chip .arrow{font-weight:700;}
+  #screen-dashboard .anomaly-chip.spike .arrow{color:var(--coral);}
+  #screen-dashboard .anomaly-chip.drop .arrow{color:var(--teal);}
+  #screen-dashboard .anomaly-empty{color:var(--text-low);font-size:12.5px;font-family:var(--font-mono);}
+
+  #screen-dashboard .chat-card{border:1px solid var(--hairline);background:var(--surface);border-radius:12px;padding:18px;}
+  #screen-dashboard .chat-log{max-height:260px;overflow-y:auto;margin-bottom:14px;display:flex;flex-direction:column;gap:10px;}
+  #screen-dashboard .msg{padding:10px 13px;border-radius:9px;font-size:13px;line-height:1.5;max-width:88%;}
+  #screen-dashboard .msg.user{align-self:flex-end;background:rgba(230,179,77,.12);border:1px solid rgba(230,179,77,.3);}
+  #screen-dashboard .msg.ai{align-self:flex-start;background:var(--ink-950);border:1px solid var(--hairline);}
+  #screen-dashboard .msg .tags{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;}
+  #screen-dashboard .msg .tag{font-family:var(--font-mono);font-size:10px;color:var(--violet);border:1px solid var(--hairline);border-radius:5px;padding:2px 6px;}
+  #screen-dashboard .chat-input-row{display:flex;gap:10px;flex-wrap:wrap;}
+  #screen-dashboard .chat-input-row input{flex:1;min-width:160px;}
+  #screen-dashboard .ask-suggestions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;}
+  #screen-dashboard .ask-chip{
+    font-family:var(--font-mono);font-size:11px;color:var(--text-mid);border:1px solid var(--hairline);
+    border-radius:20px;padding:6px 12px;cursor:pointer;background:var(--ink-950);
+  }
+  #screen-dashboard .ask-chip:hover{border-color:var(--gold);color:var(--gold);}
+
+  /* ---------- AI Mentor — structured, data-grounded answer cards ---------- */
+  #screen-dashboard .msg.ai.mentor-structured{background:var(--ink-950);border:1px solid var(--hairline);max-width:100%;padding:14px 16px;}
+  #screen-dashboard .mentor-title{font-family:var(--font-display);font-size:13.5px;color:var(--text-hi);margin:0 0 10px;}
+  #screen-dashboard .mentor-sub{font-family:var(--font-mono);font-size:10.5px;color:var(--text-low);text-transform:uppercase;letter-spacing:.4px;margin:0 0 8px;}
+  #screen-dashboard .mentor-stats{display:flex;flex-direction:column;gap:8px;margin-bottom:14px;}
+  #screen-dashboard .mentor-stat{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    background:var(--surface);border:1px solid var(--hairline);border-radius:8px;padding:9px 12px;font-size:12.5px;
+  }
+  #screen-dashboard .mentor-stat .m-label{color:var(--text-mid);font-family:var(--font-mono);font-size:11.5px;}
+  #screen-dashboard .mentor-stat .m-val{font-family:var(--font-display);font-weight:600;display:flex;align-items:center;gap:6px;}
+  #screen-dashboard .mentor-stat .m-val.down{color:var(--coral);}
+  #screen-dashboard .mentor-stat .m-val.up{color:var(--teal);}
+  #screen-dashboard .mentor-stat .m-val.flag{color:var(--gold);font-size:11.5px;font-family:var(--font-mono);font-weight:500;}
+  #screen-dashboard .mentor-recs{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px;}
+  #screen-dashboard .mentor-recs li{
+    font-size:12.5px;color:var(--text-hi);padding-left:18px;position:relative;line-height:1.5;
+  }
+  #screen-dashboard .mentor-recs li::before{content:'→';position:absolute;left:0;color:var(--gold);font-family:var(--font-mono);}
+
+  /* ---------- Feature 5 — AI What-if Simulator ---------- */
+  #screen-dashboard .whatif-current{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:16px;}
+  #screen-dashboard .whatif-current .wc-block{flex:1;min-width:120px;}
+  #screen-dashboard .whatif-current .wc-label{font-family:var(--font-mono);font-size:10.5px;color:var(--text-low);text-transform:uppercase;letter-spacing:.3px;margin-bottom:6px;}
+  #screen-dashboard .whatif-current .wc-val{font-family:var(--font-display);font-size:22px;font-weight:700;color:var(--gold);}
+  #screen-dashboard .whatif-arrow-row{display:flex;align-items:center;gap:14px;margin-bottom:8px;flex-wrap:wrap;}
+  #screen-dashboard .whatif-badge{
+    font-family:var(--font-mono);font-size:11px;color:var(--text-mid);border:1px solid var(--hairline);
+    background:var(--ink-950);border-radius:20px;padding:5px 12px;
+  }
+  #screen-dashboard .sim-compare{display:flex;flex-direction:column;gap:16px;}
+  #screen-dashboard .sim-row{border:1px solid var(--hairline);background:var(--ink-950);border-radius:10px;padding:14px 16px;}
+  #screen-dashboard .sim-row .sim-label{font-family:var(--font-mono);font-size:11px;color:var(--text-low);text-transform:uppercase;letter-spacing:.4px;margin-bottom:8px;}
+  #screen-dashboard .sim-row .sim-values{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+  #screen-dashboard .sim-row .sim-old{font-family:var(--font-display);font-size:18px;color:var(--text-low);}
+  #screen-dashboard .sim-row .sim-arrow{color:var(--text-low);font-size:16px;}
+  #screen-dashboard .sim-row .sim-new{font-family:var(--font-display);font-size:24px;font-weight:700;color:var(--teal);}
+  #screen-dashboard .sim-row .sim-delta{font-family:var(--font-mono);font-size:11.5px;padding:2px 8px;border-radius:12px;}
+  #screen-dashboard .sim-row .sim-delta.up{color:var(--teal);background:rgba(57,194,160,.1);}
+  #screen-dashboard .sim-row .sim-delta.down{color:var(--coral);background:rgba(232,97,93,.1);}
+
+  /* ---------- Feature 6 — Explainable AI ---------- */
+  #screen-dashboard .explain-card{border:1px solid var(--hairline);background:var(--surface);border-radius:12px;padding:20px;}
+  #screen-dashboard .explain-intro{font-size:12.5px;color:var(--text-mid);line-height:1.55;margin:0 0 18px;}
+  #screen-dashboard .explain-factor{margin-bottom:14px;}
+  #screen-dashboard .explain-factor:last-child{margin-bottom:0;}
+  #screen-dashboard .explain-factor .ef-row{display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px;}
+  #screen-dashboard .explain-factor .ef-name{color:var(--text-hi);font-family:var(--font-body);}
+  #screen-dashboard .explain-factor .ef-pct{font-family:var(--font-mono);color:var(--gold);font-weight:600;}
+  #screen-dashboard .explain-factor .ef-track{height:9px;background:var(--surface-2);border-radius:5px;overflow:hidden;}
+  #screen-dashboard .explain-factor .ef-fill{height:100%;border-radius:5px;}
+
+  /* ---------- Feature 7 — AI Early Warning System ---------- */
+  #screen-dashboard .warning-card{
+    border:1px solid rgba(232,97,93,.4);background:rgba(232,97,93,.06);border-radius:12px;padding:20px;
+  }
+  #screen-dashboard .warning-card.safe{border-color:rgba(57,194,160,.4);background:rgba(57,194,160,.06);}
+  #screen-dashboard .warning-head{display:flex;align-items:center;gap:10px;margin-bottom:14px;}
+  #screen-dashboard .warning-icon{font-size:20px;}
+  #screen-dashboard .warning-title{font-family:var(--font-display);font-size:16px;color:var(--coral);margin:0;}
+  #screen-dashboard .warning-card.safe .warning-title{color:var(--teal);}
+  #screen-dashboard .warning-conf{display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap;}
+  #screen-dashboard .warning-conf .wconf-label{font-family:var(--font-mono);font-size:11px;color:var(--text-low);text-transform:uppercase;letter-spacing:.3px;}
+  #screen-dashboard .warning-conf .wconf-val{font-family:var(--font-display);font-size:22px;font-weight:700;color:var(--coral);}
+  #screen-dashboard .warning-card.safe .wconf-val{color:var(--teal);}
+  #screen-dashboard .warning-reasons{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;}
+  #screen-dashboard .warning-reasons li{
+    font-size:12.5px;color:var(--text-hi);padding-left:18px;position:relative;line-height:1.5;
+  }
+  #screen-dashboard .warning-reasons li::before{content:'●';position:absolute;left:0;color:var(--coral);font-size:8px;top:6px;}
+  #screen-dashboard .warning-card.safe .warning-reasons li::before{color:var(--teal);}
+  #screen-dashboard .warning-alert-select{margin-bottom:16px;}
+
+  /* CHANGE: insight cards stack one below the other. */
+  #screen-dashboard .insight-grid{display:flex;flex-direction:column;gap:12px;}
+  #screen-dashboard .insight-card{border:1px solid var(--hairline);background:var(--surface);border-radius:12px;padding:16px;border-left-width:3px;}
+  #screen-dashboard .insight-card.low{border-left-color:var(--teal);}
+  #screen-dashboard .insight-card.medium{border-left-color:var(--gold);}
+  #screen-dashboard .insight-card.high{border-left-color:var(--coral);}
+  #screen-dashboard .insight-card h4{font-family:var(--font-display);font-size:14px;margin:0 0 6px;}
+  #screen-dashboard .insight-card p{font-size:12.5px;color:var(--text-mid);line-height:1.5;margin:0 0 6px;}
+  #screen-dashboard .insight-card .rec{font-size:12px;color:var(--text-hi);}
+  #screen-dashboard .insight-card .rec b{color:var(--gold);font-family:var(--font-mono);font-weight:500;font-size:10.5px;text-transform:uppercase;}
+  #screen-dashboard .insight-placeholder{color:var(--text-low);font-size:12.5px;font-family:var(--font-mono);}
+
+  #screen-dashboard .skeleton{height:14px;background:var(--surface-2);border-radius:4px;overflow:hidden;position:relative;}
+  #screen-dashboard .skeleton::after{content:'';position:absolute;inset:0;
+    background:linear-gradient(90deg, transparent, rgba(255,255,255,.06), transparent);
+    animation:shimmer 1.3s infinite;}
+  @keyframes shimmer{from{transform:translateX(-100%);}to{transform:translateX(100%);}}
+
+  #screen-dashboard .profile-banner{
+    position:relative;margin-top:10px;border-radius:14px;padding:26px 28px;
+    background:linear-gradient(135deg, rgba(230,179,77,.10), rgba(57,194,160,.06));
+    border:1px solid rgba(230,179,77,.45);
+    display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;
+    animation:glowPulse 2.6s ease-in-out infinite;
+  }
+  @keyframes glowPulse{
+    0%,100%{ box-shadow:0 0 14px rgba(230,179,77,.18), 0 0 0 rgba(230,179,77,0) inset; border-color:rgba(230,179,77,.4); }
+    50%{ box-shadow:0 0 34px rgba(230,179,77,.42), 0 0 18px rgba(230,179,77,.12) inset; border-color:rgba(230,179,77,.85); }
+  }
+  #screen-dashboard .profile-banner .txt h3{font-family:var(--font-display);font-size:17px;margin:0 0 6px;}
+  #screen-dashboard .profile-banner .txt p{color:var(--text-mid);font-size:13px;margin:0;max-width:460px;line-height:1.55;}
+  #screen-dashboard .profile-banner .btn{font-size:14px;padding:12px 22px;}
+  @media (prefers-reduced-motion: reduce){
+    #screen-dashboard .profile-banner{animation:none; box-shadow:0 0 20px rgba(230,179,77,.25);}
+  }
+
+  /* ---------- Feature 2 — AI Academic Performance Prediction ---------- */
+  #screen-dashboard .predict-card{
+    border:1px solid var(--hairline);background:var(--surface);border-radius:12px;padding:20px;
+  }
+  /* CHANGE: inputs on top, result below — single column, in reading order. */
+  #screen-dashboard .predict-layout{display:flex;flex-direction:column;gap:22px;}
+  #screen-dashboard .predict-inputs .field-hint{font-size:11px;color:var(--text-low);margin-top:-9px;margin-bottom:12px;font-family:var(--font-mono);}
+  #screen-dashboard .predict-inputs .slider-row{display:flex;align-items:center;gap:12px;}
+  #screen-dashboard .predict-inputs .slider-row input[type=range]{flex:1;}
+  #screen-dashboard .predict-inputs .slider-val{
+    font-family:var(--font-mono);font-size:13px;color:var(--gold);min-width:46px;text-align:right;
+  }
+  #screen-dashboard .predict-actions{display:flex;gap:10px;margin-top:6px;flex-wrap:wrap;}
+
+  #screen-dashboard .predict-result{
+    border:1px solid var(--hairline);background:var(--ink-950);border-radius:12px;padding:18px;
+    display:flex;flex-direction:column;gap:16px;min-height:100%;
+  }
+  #screen-dashboard .predict-result.empty{align-items:center;justify-content:center;color:var(--text-low);font-size:12.5px;font-family:var(--font-mono);text-align:center;}
+  #screen-dashboard .gauge-wrap{display:flex;align-items:center;gap:16px;flex-wrap:wrap;}
+  #screen-dashboard .gauge-numbers{flex:1;min-width:160px;}
+  #screen-dashboard .gauge-numbers .big{font-family:var(--font-display);font-size:30px;font-weight:700;line-height:1;}
+  #screen-dashboard .gauge-numbers .big span{font-size:15px;color:var(--text-low);font-weight:500;}
+  #screen-dashboard .gauge-numbers .tier{
+    display:inline-block;margin-top:8px;font-family:var(--font-mono);font-size:11px;text-transform:uppercase;
+    letter-spacing:.4px;padding:4px 10px;border-radius:20px;
+  }
+  #screen-dashboard .tier.excellent{background:rgba(57,194,160,.14);color:var(--teal);border:1px solid rgba(57,194,160,.35);}
+  #screen-dashboard .tier.good{background:rgba(230,179,77,.14);color:var(--gold);border:1px solid rgba(230,179,77,.35);}
+  #screen-dashboard .tier.average{background:rgba(155,143,245,.14);color:var(--violet);border:1px solid rgba(155,143,245,.35);}
+  #screen-dashboard .tier.risk{background:rgba(232,97,93,.14);color:var(--coral);border:1px solid rgba(232,97,93,.35);}
+
+  #screen-dashboard .breakdown{display:flex;flex-direction:column;gap:9px;}
+  #screen-dashboard .breakdown .brow{display:flex;flex-direction:column;gap:4px;}
+  #screen-dashboard .breakdown .blabel{display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-mid);font-family:var(--font-mono);gap:8px;}
+  #screen-dashboard .breakdown .btrack{height:6px;background:var(--surface-2);border-radius:4px;overflow:hidden;}
+  #screen-dashboard .breakdown .bfill{height:100%;border-radius:4px;background:var(--teal);}
+  #screen-dashboard .predict-tip{
+    border-top:1px solid var(--hairline);padding-top:12px;font-size:12.5px;color:var(--text-hi);line-height:1.55;
+  }
+  #screen-dashboard .predict-tip b{color:var(--gold);font-family:var(--font-mono);font-weight:500;font-size:10.5px;text-transform:uppercase;}
+
+  /* ---------- Feature 3 — AI Study Planner ---------- */
+  /* CHANGE: each day stacks below the previous one instead of 7-across,
+     so the plan is readable without horizontal scrolling on any device. */
+  #screen-dashboard .plan-week{
+    margin-top:20px;border-top:1px solid var(--hairline);padding-top:20px;
+    display:flex;flex-direction:column;gap:10px;
+  }
+  #screen-dashboard .plan-day{border:1px solid var(--hairline);background:var(--ink-950);border-radius:10px;padding:14px 14px;}
+  #screen-dashboard .plan-day h5{font-family:var(--font-display);font-size:13px;margin:0 0 10px;color:var(--gold);}
+  #screen-dashboard .plan-block{
+    font-size:11.5px;border-radius:6px;padding:8px 10px;margin-bottom:6px;font-family:var(--font-mono);line-height:1.4;
+  }
+  #screen-dashboard .plan-block.study{background:rgba(155,143,245,.12);border:1px solid rgba(155,143,245,.3);color:var(--text-hi);}
+  #screen-dashboard .plan-block.break{background:rgba(57,194,160,.10);border:1px solid rgba(57,194,160,.3);color:var(--teal);text-align:center;}
+  #screen-dashboard .plan-block.revision{background:rgba(230,179,77,.10);border:1px solid rgba(230,179,77,.3);color:var(--gold);}
+  #screen-dashboard .plan-block .b-subj{display:block;font-weight:600;color:var(--text-hi);}
+  #screen-dashboard .plan-block .b-dur{color:var(--text-low);}
+
+  /* ---------- Feature 4 — Career Decision Engine ---------- */
+  #screen-dashboard .cr-block{margin-bottom:16px;}
+  #screen-dashboard .cr-block:last-child{margin-bottom:0;}
+  #screen-dashboard .cr-label{
+    font-family:var(--font-mono);font-size:11px;color:var(--text-low);text-transform:uppercase;
+    letter-spacing:.4px;margin-bottom:8px;
+  }
+  #screen-dashboard .cr-goal{font-family:var(--font-display);font-size:21px;font-weight:600;color:var(--gold);}
+  #screen-dashboard .cr-row{display:flex;gap:20px;flex-wrap:wrap;border-top:1px solid var(--hairline);padding-top:16px;margin-top:4px;}
+  #screen-dashboard .cr-row .cr-block{flex:1;min-width:140px;margin-bottom:0;}
+  #screen-dashboard .cr-value{font-family:var(--font-display);font-size:24px;font-weight:700;}
+  #screen-dashboard .cr-value.gold{color:var(--gold);}
+  #screen-dashboard .cr-value.teal{color:var(--teal);}
+  #screen-dashboard .cr-prob-track{height:8px;background:var(--surface-2);border-radius:5px;overflow:hidden;margin-top:8px;position:relative;}
+  #screen-dashboard .cr-prob-fill{height:100%;border-radius:5px;background:linear-gradient(90deg, var(--gold), var(--teal));}
+  #screen-dashboard .cr-prob-marker{
+    position:absolute;top:-3px;width:2px;height:14px;background:var(--text-hi);opacity:.55;
+  }
+  #screen-dashboard .cr-prob-caption{display:flex;justify-content:space-between;font-size:10.5px;font-family:var(--font-mono);color:var(--text-low);margin-top:6px;}
+  #screen-dashboard .cr-badges{display:flex;flex-wrap:wrap;gap:6px;}
+  #screen-dashboard .cr-badge{
+    font-family:var(--font-mono);font-size:11.5px;color:var(--coral);border:1px solid rgba(232,97,93,.35);
+    background:rgba(232,97,93,.08);border-radius:20px;padding:5px 11px;
+  }
+  #screen-dashboard .cr-badge.covered{color:var(--teal);border-color:rgba(57,194,160,.35);background:rgba(57,194,160,.08);}
+
+  /* CHANGE: single-column mini-stats on very narrow phones so numbers
+     never get cramped or clipped. */
+  @media (max-width: 480px){
+    #screen-dashboard .mini-stats{grid-template-columns:1fr;}
+  }
+</style>
+</head>
+<body>
+
+<!-- ================================================================
+     SCREEN — COMPLETE PROFILE (14-step wizard)
+     ================================================================ -->
+<div class="screen" id="screen-profile">
+  <header class="top">
+    <div class="brand">
+      <div class="mark">L</div>
+      <div><h1>LearnPulse</h1><div class="tag">Complete Your Profile</div></div>
+    </div>
+    <div class="btn ghost" id="backToDashboardBtn" style="cursor:pointer;">Back to Dashboard</div>
+  </header>
+
+  <div class="wrap">
+    <div class="intro">
+      <h2>Tell us about yourself</h2>
+      <p>This one-time profile (14 short sections) lets LearnPulse's AI understand your academic
+      performance, coding skills, and career goals — instead of just storing raw numbers. Your AI
+      Readiness Score is generated automatically at the end; you won't be asked to enter it.</p>
+    </div>
+
+    <div id="profileAlertBox" class="alert"></div>
+
+    <div class="progress-wrap">
+      <div class="progress-bar"><div class="progress-fill" id="progressFill" style="width:7%;"></div></div>
+      <div class="progress-label"><span id="stepLabel">Step 1 of 14</span><span id="stepName">Basic Information</span></div>
+      <div class="step-dots" id="stepDots"></div>
+    </div>
+
+    <form id="profileForm" onsubmit="return false;">
+
+      <!-- STEP 1: Basic Information -->
+      <div class="step active" data-step="0">
+        <h3>Basic Information</h3>
+        <p class="step-sub">Your identity within the college system.</p>
+        <div class="grid2">
+          <div class="field"><label>Student ID</label><input type="text" id="b_student_id" placeholder="CE2024017" /></div>
+          <div class="field"><label>Full Name *</label><input type="text" id="b_full_name" placeholder="Aditi Sharma" /></div>
+          <div class="field"><label>Email *</label><input type="email" id="b_email" placeholder="you@college.edu" /></div>
+          <div class="field"><label>Phone Number</label><input type="tel" id="b_phone" placeholder="9876543210" /></div>
+          <div class="field"><label>Semester *</label>
+            <select id="b_semester"><option value="">Select</option>
+              <option>1</option><option>2</option><option>3</option><option>4</option>
+              <option>5</option><option>6</option><option>7</option><option>8</option>
+            </select>
+          </div>
+          <div class="field"><label>Division</label><input type="text" id="b_division" placeholder="A" /></div>
+          <div class="field"><label>Roll Number *</label><input type="text" id="b_roll_number" placeholder="17" /></div>
+          <div class="field"><label>Department</label><input type="text" id="b_department" value="Computer Engineering" readonly /></div>
+          <div class="field"><label>Date of Birth</label><input type="date" id="b_dob" /></div>
+        </div>
+      </div>
+
+      <!-- STEP 2: Academic Performance -->
+      <div class="step" data-step="1">
+        <h3>Academic Performance</h3>
+        <p class="step-sub">Your most recent CGPA, semester GPA, and subject marks (out of 100).</p>
+        <div class="grid2">
+          <div class="field"><label>CGPA</label><input type="number" step="0.01" min="0" max="10" id="a_cgpa" placeholder="8.2" /></div>
+          <div class="field"><label>Current Semester GPA</label><input type="number" step="0.01" min="0" max="10" id="a_current_gpa" placeholder="8.5" /></div>
+        </div>
+        <div class="grid3">
+          <div class="field"><label>Mathematics</label><input type="number" min="0" max="100" id="a_math" placeholder="82" /></div>
+          <div class="field"><label>Programming</label><input type="number" min="0" max="100" id="a_prog" placeholder="91" /></div>
+          <div class="field"><label>Database</label><input type="number" min="0" max="100" id="a_db" placeholder="78" /></div>
+          <div class="field"><label>Operating Systems</label><input type="number" min="0" max="100" id="a_os" placeholder="69" /></div>
+          <div class="field"><label>Computer Networks</label><input type="number" min="0" max="100" id="a_net" placeholder="74" /></div>
+          <div class="field"><label>Data Structures</label><input type="number" min="0" max="100" id="a_ds" placeholder="87" /></div>
+          <div class="field"><label>OOP</label><input type="number" min="0" max="100" id="a_oop" placeholder="90" /></div>
+        </div>
+      </div>
+
+      <!-- STEP 3: Attendance -->
+      <div class="step" data-step="2">
+        <h3>Attendance</h3>
+        <p class="step-sub">Overall and subject-wise attendance percentages.</p>
+        <div class="grid3">
+          <div class="field"><label>Overall Attendance %</label><input type="number" min="0" max="100" id="att_overall" placeholder="85" /></div>
+          <div class="field"><label>Late Attendance %</label><input type="number" min="0" max="100" id="att_late_pct" placeholder="6" /></div>
+          <div class="field"><label>Leave Count</label><input type="number" min="0" id="att_leave_count" placeholder="4" /></div>
+          <div class="field"><label>Consecutive Absent Days</label><input type="number" min="0" id="att_consecutive_absent" placeholder="0" /></div>
+        </div>
+        <p class="step-sub" style="margin-top:14px;">Subject-wise attendance %</p>
+        <div class="grid3">
+          <div class="field"><label>Programming</label><input type="number" min="0" max="100" id="att_prog" placeholder="95" /></div>
+          <div class="field"><label>Mathematics</label><input type="number" min="0" max="100" id="att_math" placeholder="62" /></div>
+          <div class="field"><label>Database</label><input type="number" min="0" max="100" id="att_db" placeholder="88" /></div>
+          <div class="field"><label>Operating Systems</label><input type="number" min="0" max="100" id="att_os" /></div>
+          <div class="field"><label>Computer Networks</label><input type="number" min="0" max="100" id="att_net" /></div>
+          <div class="field"><label>Data Structures</label><input type="number" min="0" max="100" id="att_ds" /></div>
+        </div>
+      </div>
+
+      <!-- STEP 4: Assignment Details -->
+      <div class="step" data-step="3">
+        <h3>Assignment Details</h3>
+        <p class="step-sub">How you've kept up with coursework assignments.</p>
+        <div class="grid3">
+          <div class="field"><label>Total Assignments</label><input type="number" min="0" id="as_total" placeholder="30" /></div>
+          <div class="field"><label>Submitted</label><input type="number" min="0" id="as_submitted" placeholder="27" /></div>
+          <div class="field"><label>Late Submissions</label><input type="number" min="0" id="as_late" placeholder="3" /></div>
+          <div class="field"><label>Missing Assignments</label><input type="number" min="0" id="as_missing" placeholder="1" /></div>
+          <div class="field"><label>Average Assignment Score</label><input type="number" min="0" max="100" id="as_avg" placeholder="79" /></div>
+        </div>
+      </div>
+
+      <!-- STEP 5: Coding Skills -->
+      <div class="step" data-step="4">
+        <h3>Coding Skills</h3>
+        <p class="step-sub">Unique to Computer Engineering — languages, level, and practice.</p>
+        <div class="field"><label>Programming Languages</label>
+          <div class="check-grid">
+            <label class="check-item"><input type="checkbox" value="C++" class="lang-check" /> C++</label>
+            <label class="check-item"><input type="checkbox" value="Python" class="lang-check" /> Python</label>
+            <label class="check-item"><input type="checkbox" value="Java" class="lang-check" /> Java</label>
+            <label class="check-item"><input type="checkbox" value="JavaScript" class="lang-check" /> JavaScript</label>
+          </div>
+        </div>
+        <div class="field"><label>Skill Level</label>
+          <select id="cs_skill_level"><option value="">Select</option><option>Beginner</option><option>Intermediate</option><option>Advanced</option></select>
+        </div>
+        <div class="grid3">
+          <div class="field"><label>LeetCode Questions Solved</label><input type="number" min="0" id="cs_leetcode" placeholder="120" /></div>
+          <div class="field"><label>CodeChef Rating</label><input type="number" min="0" id="cs_codechef" placeholder="1450" /></div>
+          <div class="field"><label>HackerRank Stars</label><input type="number" min="0" max="6" id="cs_hackerrank_stars" placeholder="5" /></div>
+          <div class="field"><label>GitHub Repositories</label><input type="number" min="0" id="cs_github_repos" placeholder="18" /></div>
+        </div>
+      </div>
+
+      <!-- STEP 6: Project Information -->
+      <div class="step" data-step="5">
+        <h3>Project Information</h3>
+        <p class="step-sub">Helps the AI analyze your project diversity.</p>
+        <div class="grid3">
+          <div class="field"><label>Number of Projects</label><input type="number" min="0" id="pr_count" placeholder="6" /></div>
+          <div class="field"><label>Major Projects</label><input type="number" min="0" id="pr_major" placeholder="1" /></div>
+          <div class="field"><label>Mini Projects</label><input type="number" min="0" id="pr_mini" placeholder="4" /></div>
+          <div class="field"><label>AI Projects</label><input type="number" min="0" id="pr_ai" placeholder="1" /></div>
+          <div class="field"><label>Web Projects</label><input type="number" min="0" id="pr_web" placeholder="2" /></div>
+          <div class="field"><label>Mobile Apps</label><input type="number" min="0" id="pr_mobile" placeholder="0" /></div>
+          <div class="field"><label>Cloud Projects</label><input type="number" min="0" id="pr_cloud" placeholder="1" /></div>
+        </div>
+      </div>
+
+      <!-- STEP 7: Internship Details -->
+      <div class="step" data-step="6">
+        <h3>Internship Details</h3>
+        <p class="step-sub">If you've completed one — otherwise leave the rest blank.</p>
+        <div class="grid2">
+          <div class="field"><label>Internship Completed</label>
+            <select id="in_completed"><option value="">Select</option><option value="true">Yes</option><option value="false">No</option></select>
+          </div>
+          <div class="field"><label>Company</label><input type="text" id="in_company" placeholder="e.g. Infosys" /></div>
+          <div class="field"><label>Duration</label><input type="text" id="in_duration" placeholder="e.g. 8 weeks" /></div>
+          <div class="field"><label>Domain</label>
+            <select id="in_domain"><option value="">Select</option>
+              <option>Web Development</option><option>Machine Learning</option>
+              <option>Cloud</option><option>Cyber Security</option><option>Other</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- STEP 8: Technical Skills -->
+      <div class="step" data-step="7">
+        <h3>Technical Skills</h3>
+        <p class="step-sub">Check everything you're comfortable using.</p>
+        <div class="check-grid" id="techSkillGrid"></div>
+      </div>
+
+      <!-- STEP 9: Certifications -->
+      <div class="step" data-step="8">
+        <h3>Certifications</h3>
+        <p class="step-sub">Any completed certifications or ongoing courses.</p>
+        <div class="check-grid" id="certGrid"></div>
+      </div>
+
+      <!-- STEP 10: Soft Skills -->
+      <div class="step" data-step="9">
+        <h3>Soft Skills</h3>
+        <p class="step-sub">Rate yourself honestly — 1 (developing) to 5 (excellent).</p>
+        <div id="softSkillsList"></div>
+      </div>
+
+      <!-- STEP 11: Career Goal -->
+      <div class="step" data-step="10">
+        <h3>Career Goal</h3>
+        <p class="step-sub">Pick the path you're most interested in right now.</p>
+        <div class="goal-grid" id="careerGoalGrid"></div>
+      </div>
+
+      <!-- STEP 12: Study Habits -->
+      <div class="step" data-step="11">
+        <h3>Study Habits</h3>
+        <p class="step-sub">How and how much you study on an average day.</p>
+        <div class="field"><label>Hours per Day</label>
+          <select id="sh_hours"><option value="">Select</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5+</option></select>
+        </div>
+        <div class="field"><label>Study Style (select all that apply)</label>
+          <div class="check-grid" id="studyStyleGrid"></div>
+        </div>
+      </div>
+
+      <!-- STEP 13: Placement Readiness -->
+      <div class="step" data-step="12">
+        <h3>Placement Readiness</h3>
+        <p class="step-sub">Self-assessed scores out of 100, plus resume + mock interview status.</p>
+        <div class="grid3">
+          <div class="field"><label>DSA (out of 100)</label><input type="number" min="0" max="100" id="pl_dsa" placeholder="75" /></div>
+          <div class="field"><label>SQL (out of 100)</label><input type="number" min="0" max="100" id="pl_sql" placeholder="70" /></div>
+          <div class="field"><label>Aptitude (out of 100)</label><input type="number" min="0" max="100" id="pl_aptitude" placeholder="80" /></div>
+          <div class="field"><label>Communication (out of 100)</label><input type="number" min="0" max="100" id="pl_communication" placeholder="72" /></div>
+          <div class="field"><label>Mock Interview Score</label><input type="number" min="0" max="100" id="pl_mock_interview" placeholder="68" /></div>
+          <div class="field"><label>Resume Uploaded?</label>
+            <select id="pl_resume_uploaded"><option value="">Select</option><option value="true">Yes</option><option value="false">Not yet</option></select>
+          </div>
+        </div>
+      </div>
+
+      <!-- STEP 14: Extra Activities -->
+      <div class="step" data-step="13">
+        <h3>Extra Activities</h3>
+        <p class="step-sub">Hackathons, clubs, open source, and beyond the classroom.</p>
+        <div class="grid3">
+          <div class="field"><label>Hackathons Won</label><input type="number" min="0" id="ea_hackathons_won" placeholder="1" /></div>
+          <div class="field"><label>Hackathons Participated</label><input type="number" min="0" id="ea_hackathons_participated" placeholder="4" /></div>
+          <div class="field"><label>Technical Clubs</label><input type="text" id="ea_technical_clubs" placeholder="e.g. GDSC, ACM" /></div>
+          <div class="field"><label>Open Source Contributions</label><input type="number" min="0" id="ea_open_source" placeholder="3" /></div>
+          <div class="field"><label>Volunteer Work</label><input type="text" id="ea_volunteer" placeholder="e.g. Teaching assistant" /></div>
+          <div class="field"><label>Sports</label><input type="text" id="ea_sports" placeholder="e.g. Badminton (college team)" /></div>
+        </div>
+      </div>
+
+      <div class="nav-row">
+        <button type="button" class="btn secondary" id="backBtn">Back</button>
+        <button type="button" class="btn" id="nextBtn">Next</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="overlay" id="profileOverlay">
+    <div class="spinner"></div>
+    <p>Analyzing your profile and generating your AI readiness score…</p>
+  </div>
+</div>
+
+<!-- ================================================================
+     SCREEN — DASHBOARD (default screen — no login needed)
+     ================================================================ -->
+<div class="screen active" id="screen-dashboard">
+  <header class="top">
+    <div class="brand">
+      <div class="mark">L</div>
+      <div><h1>LearnPulse</h1><div class="tag">AI Student Helper</div></div>
+    </div>
+  </header>
+
+  <div class="dash-tabbar">
+    <div class="dash-tab active" data-dash-tab="insights">AI Insights Dashboard</div>
+    <div class="dash-tab" data-dash-tab="profile">My Profile</div>
+  </div>
+
+  <div class="wrap dash-panel active" id="panelInsights">
+
+    <!-- Hero / how it works -->
+    <div class="hero">
+      <h2 id="greetHeading">Welcome</h2>
+      <p>AI_student_helper reads your academic, attendance, skills, and activity data and turns it into
+      plain-language insights, forecasts, and answers — so you always know where you stand and what to
+      do next.</p>
+      <div class="how-grid">
+        <div class="how-card">
+          <div class="step-no">01 · TRACK</div>
+          <h4>Your data, in one place</h4>
+          <p>Grades, attendance, assignments, skills, and career readiness are pulled into a single view.</p>
+        </div>
+        <div class="how-card">
+          <div class="step-no">02 · ANALYZE</div>
+          <h4>AI finds the patterns</h4>
+          <p>It compares your recent numbers to your own baseline and flags what's moving and why.</p>
+        </div>
+        <div class="how-card">
+          <div class="step-no">03 · PREDICT</div>
+          <h4>See what's coming</h4>
+          <p>Run the AI Performance Predictor below to see where a metric is headed.</p>
+        </div>
+        <div class="how-card">
+          <div class="step-no">04 · ASK</div>
+          <h4>Talk to it anytime</h4>
+          <p>Ask a plain question below — it answers using only your real data, not guesses.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Overview -->
+    <div class="section">
+      <div class="section-head">
+        <h3>Your Overview</h3>
+        <span class="sub" id="updatedLabel">loading…</span>
+      </div>
+      <div class="domain-grid" id="domainGrid">
+        <div class="domain-card"><div class="skeleton" style="height:90px;"></div></div>
+        <div class="domain-card"><div class="skeleton" style="height:90px;"></div></div>
+        <div class="domain-card"><div class="skeleton" style="height:90px;"></div></div>
+        <div class="domain-card"><div class="skeleton" style="height:90px;"></div></div>
+      </div>
+    </div>
+
+    <!-- ============================================================
+         Feature 2 — AI Academic Performance Prediction
+         ============================================================ -->
+    <div class="section">
+      <div class="section-head">
+        <h3>AI Academic Performance Prediction</h3>
+        <span class="badge">Feature 2</span>
+      </div>
+      <div class="predict-card">
+        <div class="predict-layout">
+
+          <!-- Inputs -->
+          <div class="predict-inputs">
+            <p class="sub" style="color:var(--text-mid);font-size:12.5px;margin:0 0 16px;">
+              Adjust the sliders to match your current numbers, then run the prediction.
+              This runs instantly in your browser using a transparent weighted model —
+              nothing here is a guess dressed up as fact.
+            </p>
+
+            <div class="field">
+              <label>Attendance (%)</label>
+              <div class="slider-row">
+                <input type="range" id="pr_attendance" min="0" max="100" value="85" />
+                <span class="slider-val" id="pr_attendance_val">85%</span>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Assignment Marks (out of 100)</label>
+              <div class="slider-row">
+                <input type="range" id="pr_assignment" min="0" max="100" value="78" />
+                <span class="slider-val" id="pr_assignment_val">78</span>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Quiz Marks (out of 100)</label>
+              <div class="slider-row">
+                <input type="range" id="pr_quiz" min="0" max="100" value="72" />
+                <span class="slider-val" id="pr_quiz_val">72</span>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Internal Marks (out of 100)</label>
+              <div class="slider-row">
+                <input type="range" id="pr_internal" min="0" max="100" value="75" />
+                <span class="slider-val" id="pr_internal_val">75</span>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Previous Semester GPA (out of 10)</label>
+              <div class="slider-row">
+                <input type="range" id="pr_prevgpa" min="0" max="10" step="0.1" value="7.5" />
+                <span class="slider-val" id="pr_prevgpa_val">7.5</span>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Coding Activity (0–100)</label>
+              <div class="slider-row">
+                <input type="range" id="pr_coding" min="0" max="100" value="65" />
+                <span class="slider-val" id="pr_coding_val">65</span>
+              </div>
+              <div class="field-hint">LeetCode / GitHub / HackerRank activity, scored 0–100</div>
+            </div>
+
+            <div class="field">
+              <label>Project Completion (%)</label>
+              <div class="slider-row">
+                <input type="range" id="pr_project" min="0" max="100" value="70" />
+                <span class="slider-val" id="pr_project_val">70%</span>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Study Hours (per day)</label>
+              <div class="slider-row">
+                <input type="range" id="pr_studyhours" min="0" max="12" step="0.5" value="3" />
+                <span class="slider-val" id="pr_studyhours_val">3h</span>
+              </div>
+            </div>
+
+            <div class="predict-actions">
+              <button class="btn" id="runPredictBtn">Predict My Performance</button>
+              <button class="btn secondary" id="resetPredictBtn">Reset</button>
+            </div>
+          </div>
+
+          <!-- Result -->
+          <div class="predict-result empty" id="predictResult">
+            Fill in the sliders and click "Predict My Performance" to see your
+            projected GPA, performance tier, and the factors driving it.
+          </div>
+
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================
+         Feature 3 — AI Study Planner (a fresh AI-built plan, not a
+         fixed timetable — see planner-day cards below)
+         ============================================================ -->
+    <div class="section">
+      <div class="section-head">
+        <h3>AI Study Planner</h3>
+        <span class="badge">Feature 3</span>
+      </div>
+      <div class="predict-card">
+        <div class="predict-layout">
+
+          <!-- Inputs -->
+          <div class="predict-inputs">
+            <p class="sub" style="color:var(--text-mid);font-size:12.5px;margin:0 0 16px;">
+              Give it your subjects, weak topics, exam date, and college timing —
+              it builds a fresh day-by-day plan, weighted toward your weak topics
+              and how close your exam is. Regenerate any time for a new mix.
+            </p>
+
+            <div class="field">
+              <label>Subjects (comma-separated)</label>
+              <input type="text" id="sp_subjects" placeholder="Math, DSA, Python, Database" />
+            </div>
+
+            <div class="field">
+              <label>Weak Topics (comma-separated, subset of the above)</label>
+              <input type="text" id="sp_weak" placeholder="Math, Database" />
+              <div class="field-hint">These get more (and more frequent) time blocks.</div>
+            </div>
+
+            <div class="grid2">
+              <div class="field"><label>Exam Date</label><input type="date" id="sp_exam_date" /></div>
+              <div class="field"><label>Attendance % (optional)</label><input type="number" min="0" max="100" id="sp_attendance" placeholder="85" /></div>
+            </div>
+
+            <div class="grid2">
+              <div class="field"><label>College Start</label><input type="time" id="sp_college_start" value="08:00" /></div>
+              <div class="field"><label>College End</label><input type="time" id="sp_college_end" value="15:00" /></div>
+            </div>
+
+            <div class="predict-actions">
+              <button class="btn" id="genPlanBtn">Generate My Study Plan</button>
+              <button class="btn secondary" id="regenPlanBtn">Regenerate</button>
+            </div>
+          </div>
+
+          <!-- Result -->
+          <div class="predict-result empty" id="planMeta">
+            Fill in your subjects and exam date, then click "Generate My Study Plan"
+            to see a fresh, weighted day-by-day plan.
+          </div>
+
+        </div>
+
+        <div id="planWeek" class="plan-week"></div>
+      </div>
+    </div>
+
+    <!-- ============================================================
+         Feature 4 — Career Decision Engine
+         Instead of a flat "skill match %", this shows exactly which
+         skills are missing for the chosen goal, a realistic learning
+         time estimate, and the placement probability once those gaps
+         are closed.
+         ============================================================ -->
+    <div class="section">
+      <div class="section-head">
+        <h3>Career Decision Engine</h3>
+        <span class="badge">Feature 4</span>
+      </div>
+      <div class="predict-card">
+        <div class="predict-layout">
+
+          <!-- Inputs -->
+          <div class="predict-inputs">
+            <p class="sub" style="color:var(--text-mid);font-size:12.5px;margin:0 0 16px;">
+              Pick your target career goal and check off the skills you already have.
+              Instead of a single "skill match %", you'll get the exact skills you're
+              missing, how long they'll realistically take to learn, and your estimated
+              placement probability once you close the gap.
+            </p>
+
+            <div class="field">
+              <label>Current Goal</label>
+              <select id="cd_goal"><option value="">Select a career goal</option></select>
+            </div>
+
+            <div class="field">
+              <label>Skills You Already Have</label>
+              <div class="check-grid" id="cdSkillGrid"></div>
+              <div class="field-hint">This list combines the skills required across all career paths — check what you're comfortable with.</div>
+            </div>
+
+            <div class="predict-actions">
+              <button class="btn" id="runCareerEngineBtn">Analyze My Career Path</button>
+              <button class="btn secondary" id="resetCareerEngineBtn">Reset</button>
+            </div>
+          </div>
+
+          <!-- Result -->
+          <div class="predict-result empty" id="careerEngineResult">
+            Pick a goal and check off your current skills, then click "Analyze My Career Path"
+            to see your missing skills, learning time, and placement probability.
+          </div>
+
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================
+         Feature 5 — AI What-if Simulator
+         Move a slider, see the downstream effect on GPA and placement
+         readiness recalculated live — true decision intelligence,
+         not a static report.
+         ============================================================ -->
+    <div class="section">
+      <div class="section-head">
+        <h3>AI What-if Simulator</h3>
+        <span class="badge">Feature 5</span>
+      </div>
+      <div class="predict-card">
+        <p class="sub" style="color:var(--text-mid);font-size:12.5px;margin:0 0 18px;">
+          Drag the slider to a hypothetical attendance value and see exactly how your
+          predicted Semester GPA and Placement Readiness would shift — recalculated live
+          from the same transparent weighted model used above.
+        </p>
+
+        <div class="whatif-current">
+          <div class="wc-block">
+            <div class="wc-label">Current Attendance</div>
+            <div class="wc-val" id="wiCurrentVal">85%</div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>If Attendance Becomes</label>
+          <div class="slider-row">
+            <input type="range" id="wi_attendance" min="0" max="100" value="85" />
+            <span class="slider-val" id="wi_attendance_val">85%</span>
+          </div>
+        </div>
+
+        <div class="sim-compare" id="simCompare">
+          <div class="sim-row">
+            <div class="sim-label">Semester GPA</div>
+            <div class="sim-values">
+              <span class="sim-old" id="simGpaOld">7.3</span>
+              <span class="sim-arrow">→</span>
+              <span class="sim-new" id="simGpaNew">7.3</span>
+              <span class="sim-delta" id="simGpaDelta">±0.0</span>
+            </div>
+          </div>
+          <div class="sim-row">
+            <div class="sim-label">Placement Readiness</div>
+            <div class="sim-values">
+              <span class="sim-old" id="simPlacementOld">62%</span>
+              <span class="sim-arrow">→</span>
+              <span class="sim-new" id="simPlacementNew">62%</span>
+              <span class="sim-delta" id="simPlacementDelta">±0%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================
+         Feature 6 — Explainable AI
+         No black box: shows exactly how much weight each factor
+         carries in the model's predictions.
+         ============================================================ -->
+    <div class="section">
+      <div class="section-head">
+        <h3>Explainable AI</h3>
+        <span class="badge">Feature 6</span>
+      </div>
+      <div class="explain-card">
+        <p class="explain-intro">
+          "Why did the AI predict this?" — every score on this dashboard comes from a
+          transparent, fixed weighting, never a hidden black-box guess. Here's exactly
+          how much each factor counts toward your predicted outcomes.
+        </p>
+        <div id="explainFactors"></div>
+      </div>
+    </div>
+
+    <!-- ============================================================
+         Feature 7 — AI Early Warning System
+         Flags subjects at risk of failure before it's too late, with
+         a confidence score and the specific reasons behind the flag.
+         ============================================================ -->
+    <div class="section">
+      <div class="section-head">
+        <h3>AI Early Warning System</h3>
+        <span class="badge">Feature 7</span>
+      </div>
+      <div class="field warning-alert-select" style="max-width:320px;">
+        <label>Check Subject</label>
+        <select id="ew_subject">
+          <option value="mathematics">Mathematics</option>
+          <option value="programming">Programming</option>
+          <option value="database">Database</option>
+          <option value="operating_systems">Operating Systems</option>
+          <option value="computer_networks">Computer Networks</option>
+          <option value="data_structures" selected>Data Structures</option>
+        </select>
+      </div>
+      <div id="warningCardWrap"></div>
+    </div>
+
+    <!-- Anomalies -->
+    <div class="section">
+      <div class="section-head">
+        <h3>Worth Your Attention</h3>
+        <span class="sub">auto-detected</span>
+      </div>
+      <div class="anomaly-strip" id="anomalyStrip">
+        <span class="anomaly-empty">Checking for anything unusual…</span>
+      </div>
+    </div>
+
+    <!-- AI Mentor — context-aware, grounded in dashboard + profile data -->
+    <div class="section">
+      <div class="section-head">
+        <h3>AI Mentor</h3>
+        <span class="sub">reads your dashboard + profile, not a generic chatbot</span>
+      </div>
+      <div class="chat-card">
+        <div class="ask-suggestions">
+          <div class="ask-chip" data-q="Why is my placement readiness decreasing?">Why is my placement readiness decreasing?</div>
+          <div class="ask-chip" data-q="How is my attendance trending?">How is my attendance trending?</div>
+          <div class="ask-chip" data-q="What's my biggest skill gap right now?">What's my biggest skill gap?</div>
+          <div class="ask-chip" data-q="Am I on track for placement?">Am I on track for placement?</div>
+        </div>
+        <div class="chat-log" id="chatLog"></div>
+        <div class="chat-input-row">
+          <input type="text" id="chatInput" placeholder="Ask a question about your progress…" />
+          <button class="btn" id="chatSendBtn">Ask</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Insights -->
+    <div class="section">
+      <div class="section-head">
+        <h3>AI Insights</h3>
+        <button class="btn ghost" id="genInsightsBtn">Generate Insights</button>
+      </div>
+      <div class="insight-grid" id="insightGrid">
+        <div class="insight-placeholder">Click "Generate Insights" to get 4 fresh, data-grounded insight cards.</div>
+      </div>
+    </div>
+
+    <!-- Glowing complete-profile CTA -->
+    <div class="profile-banner" id="profileBanner">
+      <div class="txt">
+        <h3>Complete your profile</h3>
+        <p>Tell LearnPulse about your academics, coding skills, and goals — it takes a few minutes
+        and unlocks your personal AI Readiness Score and sharper, more personal insights.</p>
+      </div>
+      <button class="btn" id="completeProfileBtn">Complete Profile</button>
+    </div>
+
+  </div>
+
+  <!-- ============================================================
+       MY PROFILE DASHBOARD — a read-only view of everything saved
+       in the 14-step profile wizard, switchable via the tab bar above
+       ============================================================ -->
+  <div class="wrap dash-panel" id="panelProfile">
+
+    <!-- CHANGE: this "Edit / Complete Profile" bar is always visible at
+         the top of the My Profile tab, whether or not a profile has been
+         saved yet — so the wizard is reachable from this tab too, not
+         just from the CTA banner on the Insights dashboard. -->
+    <div class="profile-dash-topbar">
+      <div class="txt">
+        <h4 id="profileDashTopbarTitle">Your profile</h4>
+        <p id="profileDashTopbarSub">Fill in or update your academics, skills, and goals.</p>
+      </div>
+      <button class="btn" id="profileDashTopbarBtn">Complete Profile</button>
+    </div>
+
+    <div id="profileDashEmpty" class="profile-banner" style="display:none;">
+      <div class="txt">
+        <h3>No profile saved yet</h3>
+        <p>Complete your profile to see your academics, skills, and goals summarized here.</p>
+      </div>
+      <button class="btn" id="profileDashCompleteBtn">Complete Profile</button>
+    </div>
+    <div id="profileDashContent" class="profile-dash-grid"></div>
+  </div>
+
+</div>
+
+<script>
+/* ================================================================
+   APP ROUTER — swap screens without page reloads. No auth screen —
+   the app opens straight into the dashboard.
+   ================================================================ */
+function showScreen(name){
+  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'screen-' + name));
+  window.scrollTo({top:0});
+}
+
+/*
+  FIX: previously, if the server returned a non-JSON error (e.g. an HTML
+  500 page from a crashed request), res.json() would throw, the catch
+  block would swallow it silently, and json stayed {} — so the caller's
+  `json.error` was undefined and fell back to a generic message, hiding
+  the real problem. Now a non-JSON error response is turned into a
+  clear, honest message instead of a misleading guess about what went wrong.
+*/
+async function postJSON(url, body){
+  let res;
+  try{
+    res = await fetch(url, {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
+    });
+  }catch(networkErr){
+    // fetch() itself threw — the server isn't reachable at all. Common causes:
+    // app.py isn't running, it's running on a different port, or this page was
+    // opened directly as a file (file://...) instead of via http://localhost:5000.
+    return { ok: false, json: {
+      error: "Can't reach the server. Make sure app.py is running and you're viewing this page at http://localhost:5000 (not by double-clicking the HTML file)."
+    }};
+  }
+  let json = {};
+  try{
+    json = await res.json();
+  }catch(e){
+    json = { error: `Server error (status ${res.status}). Check the terminal running app.py for the real traceback.` };
+  }
+  return { ok: res.ok, json };
+}
+
+/* ================================================================
+   AI MENTOR — KNOWLEDGE BASE
+   ================================================================
+   Everything the Mentor reasons over lives here: the same dashboard
+   metrics rendered in "Your Overview" above, plus the student's saved
+   14-step profile. Nothing here is a separate copy of the data — it's
+   populated straight from the same /api/metrics, /api/anomalies, and
+   /api/profile calls the rest of the dashboard already makes, so the
+   Mentor is always looking at exactly what's on screen.
+*/
+const MENTOR_KB = { metrics: null, anomalies: null, profile: null };
+
+async function loadMentorProfile(){
+  try{
+    const res = await fetch('/api/profile');
+    const json = await res.json();
+    MENTOR_KB.profile = (json && json.has_profile) ? json.data : null;
+  }catch(e){ /* Mentor just won't have profile context yet */ }
+  refreshWhatIfSimulator();
+  renderEarlyWarning();
+}
+
+/* On load: just fetch the data. There's no login/session gate — the
+   backend gives every visitor an automatic anonymous session cookie. */
+function enterApp(){
+  loadMetrics();
+  loadAnomalies();
+  refreshProfileBanner();
+  loadSavedPrediction();
+  loadMentorProfile();
+  renderExplainFactors();
+}
+
+/* Hide the "Complete your profile" banner once it's actually complete —
+   comes from /api/profile-status, which the backend exposes with no
+   login required. */
+async function refreshProfileBanner(){
+  try{
+    const res = await fetch('/api/profile-status');
+    if(!res.ok) return;
+    const json = await res.json();
+    const banner = document.getElementById('profileBanner');
+    banner.style.display = json.profile_complete ? 'none' : 'flex';
+
+    // Keep the always-visible "My Profile" topbar in sync too: once the
+    // profile is complete, its label switches from "Complete" to "Edit".
+    const topbarBtn = document.getElementById('profileDashTopbarBtn');
+    const topbarTitle = document.getElementById('profileDashTopbarTitle');
+    const topbarSub = document.getElementById('profileDashTopbarSub');
+    if(json.profile_complete){
+      topbarBtn.textContent = 'Edit Profile';
+      topbarTitle.textContent = 'Your profile';
+      topbarSub.textContent = 'Update your academics, skills, and goals any time.';
+    } else {
+      topbarBtn.textContent = 'Complete Profile';
+      topbarTitle.textContent = 'Finish setting up your profile';
+      topbarSub.textContent = `You're ${json.completion_pct ?? 0}% done — fill in the rest to unlock your AI Readiness Score.`;
+    }
+  }catch(e){ /* banner just stays visible by default */ }
+}
+
+/* ================================================================
+   DASHBOARD TAB SWITCHER — "AI Insights Dashboard" <-> "My Profile"
+   ================================================================ */
+let profileDashLoaded = false;
+document.querySelectorAll('.dash-tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.dash-tab').forEach(t => t.classList.toggle('active', t === tab));
+    const target = tab.dataset.dashTab;
+    document.getElementById('panelInsights').classList.toggle('active', target === 'insights');
+    document.getElementById('panelProfile').classList.toggle('active', target === 'profile');
+    if(target === 'profile' && !profileDashLoaded){
+      profileDashLoaded = true;
+      loadProfileDashboard();
+    }
+  });
+});
+
+/* ================================================================
+   MY PROFILE DASHBOARD — renders whatever was saved by the 14-step
+   wizard via GET /api/profile (the full payload, not just the %).
+   ================================================================ */
+function pdBadges(items){
+  if(!items || !items.length) return '<span class="pd-row"><span class="k">—</span></span>';
+  return `<div class="pd-badges">${items.map(i => `<span class="pd-badge">${i}</span>`).join('')}</div>`;
+}
+function pdRow(label, value){
+  const v = (value === null || value === undefined || value === '') ? '—' : value;
+  return `<div class="pd-row"><span class="k">${label}</span><span class="v">${v}</span></div>`;
+}
+function pdBar(label, value, max){
+  const pct = Math.max(0, Math.min(100, Math.round(((value || 0) / max) * 100)));
+  return `<div class="pd-bar-row">
+    <div class="pd-bar-label"><span>${label}</span><span>${value ?? '—'}</span></div>
+    <div class="pd-bar-track"><div class="pd-bar-fill" style="width:${pct}%;"></div></div>
+  </div>`;
+}
+
+async function loadProfileDashboard(){
+  const content = document.getElementById('profileDashContent');
+  const empty = document.getElementById('profileDashEmpty');
+  content.innerHTML = '<div class="insight-placeholder">Loading your profile…</div>';
+  try{
+    const res = await fetch('/api/profile');
+    const json = await res.json();
+    if(!json.has_profile){
+      content.innerHTML = '';
+      empty.style.display = 'flex';
+      return;
+    }
+    empty.style.display = 'none';
+    const d = json.data || {};
+    const basic = d.basic || {}, academic = d.academic || {}, attendance = d.attendance || {};
+    const assignments = d.assignments || {}, coding = d.coding_skills || {}, projects = d.projects || {};
+    const internship = d.internship || {}, softSkills = d.soft_skills || {}, studyHabits = d.study_habits || {};
+    const placement = d.placement_readiness || {}, extra = d.extra_activities || {};
+
+    content.innerHTML = `
+      <div class="profile-dash-card">
+        <h4>👤 Basic Information</h4>
+        ${pdRow('Name', basic.full_name)}
+        ${pdRow('Email', basic.email)}
+        ${pdRow('Semester', basic.semester)}
+        ${pdRow('Roll No.', basic.roll_number)}
+        ${pdRow('Department', basic.department)}
+        ${pdRow('Completion', (json.completion_pct ?? 0) + '%')}
+      </div>
+
+      <div class="profile-dash-card">
+        <h4>🎯 Career Goal</h4>
+        ${pdBadges(d.career_goal ? [d.career_goal] : [])}
+        <div style="margin-top:12px;">
+          ${pdRow('Study hours/day', studyHabits.hours_per_day)}
+          ${pdBadges(studyHabits.style)}
+        </div>
+      </div>
+
+      <div class="profile-dash-card">
+        <h4>📊 Academic Performance</h4>
+        ${pdRow('CGPA', academic.cgpa)}
+        ${pdRow('Current Semester GPA', academic.current_gpa)}
+      </div>
+
+      <div class="profile-dash-card">
+        <h4>🗓️ Attendance</h4>
+        ${pdBar('Overall attendance', attendance.overall_pct, 100)}
+        ${pdRow('Late %', attendance.late_pct)}
+        ${pdRow('Leave count', attendance.leave_count)}
+      </div>
+
+      <div class="profile-dash-card">
+        <h4>📝 Assignments</h4>
+        ${pdRow('Total', assignments.total)}
+        ${pdRow('Submitted', assignments.submitted)}
+        ${pdRow('Late', assignments.late_submission)}
+        ${pdRow('Missing', assignments.missing)}
+        ${pdBar('Average score', assignments.avg_score, 100)}
+      </div>
+
+      <div class="profile-dash-card">
+        <h4>💻 Coding Skills</h4>
+        ${pdRow('Skill level', coding.skill_level)}
+        ${pdBadges(coding.languages)}
+        <div style="margin-top:10px;">
+          ${pdRow('LeetCode solved', coding.leetcode_solved)}
+          ${pdRow('CodeChef rating', coding.codechef_rating)}
+          ${pdRow('HackerRank stars', coding.hackerrank_stars)}
+          ${pdRow('GitHub repos', coding.github_repos)}
+        </div>
+      </div>
+
+      <div class="profile-dash-card">
+        <h4>🧩 Projects</h4>
+        ${pdRow('Total projects', projects.count)}
+        ${pdRow('Major / Mini', (projects.major ?? '—') + ' / ' + (projects.mini ?? '—'))}
+        ${pdRow('AI / Web / Mobile / Cloud', [projects.ai_projects, projects.web_projects, projects.mobile_apps, projects.cloud_projects].map(v => v ?? 0).join(' / '))}
+      </div>
+
+      <div class="profile-dash-card">
+        <h4>🏢 Internship</h4>
+        ${pdRow('Completed', internship.completed === 'true' ? 'Yes' : (internship.completed === 'false' ? 'No' : '—'))}
+        ${pdRow('Company', internship.company)}
+        ${pdRow('Domain', internship.domain)}
+      </div>
+
+      <div class="profile-dash-card">
+        <h4>🛠️ Technical Skills</h4>
+        ${pdBadges(d.technical_skills)}
+      </div>
+
+      <div class="profile-dash-card">
+        <h4>📜 Certifications</h4>
+        ${pdBadges(d.certifications)}
+      </div>
+
+      <div class="profile-dash-card full">
+        <h4>🤝 Soft Skills</h4>
+        ${Object.entries(softSkills).map(([k, v]) => pdBar(k.replace(/_/g,' '), v, 5)).join('') || '<div class="pd-row"><span class="k">Not rated yet</span></div>'}
+      </div>
+
+      <div class="profile-dash-card full">
+        <h4>🚀 Placement Readiness</h4>
+        ${pdBar('DSA', placement.dsa, 100)}
+        ${pdBar('SQL', placement.sql, 100)}
+        ${pdBar('Aptitude', placement.aptitude, 100)}
+        ${pdBar('Communication', placement.communication, 100)}
+        ${pdBar('Mock interview score', placement.mock_interview_score, 100)}
+        ${pdRow('Resume uploaded', placement.resume_uploaded === 'true' ? 'Yes' : (placement.resume_uploaded === 'false' ? 'Not yet' : '—'))}
+      </div>
+
+      <div class="profile-dash-card full">
+        <h4>🌟 Extra Activities</h4>
+        ${pdRow('Hackathons won / participated', (extra.hackathons_won ?? 0) + ' / ' + (extra.hackathons_participated ?? 0))}
+        ${pdRow('Technical clubs', extra.technical_clubs)}
+        ${pdRow('Open source contributions', extra.open_source_contributions)}
+        ${pdRow('Volunteer work', extra.volunteer_work)}
+        ${pdRow('Sports', extra.sports)}
+      </div>
+    `;
+  }catch(e){
+    content.innerHTML = '<div class="insight-placeholder">Could not load your profile. Please try again.</div>';
+  }
+}
+document.getElementById('profileDashCompleteBtn').addEventListener('click', () => showScreen('profile'));
+/* NEW: the always-visible topbar button on the My Profile tab also opens
+   the wizard, whether the profile is empty or already complete. */
+document.getElementById('profileDashTopbarBtn').addEventListener('click', () => showScreen('profile'));
+
+/* ================================================================
+   PROFILE WIZARD LOGIC
+   ================================================================ */
+const TOTAL_STEPS = 14;
+let currentStep = 0;
+
+const STEP_NAMES = [
+  "Basic Information","Academic Performance","Attendance","Assignment Details",
+  "Coding Skills","Project Information","Internship Details","Technical Skills",
+  "Certifications","Soft Skills","Career Goal","Study Habits",
+  "Placement Readiness","Extra Activities"
+];
+
+const TECH_SKILLS = ["Python","C++","Java","React","Node.js","SQL","MongoDB","Git","Docker","AWS","Google Cloud","TensorFlow","PyTorch","Machine Learning","Deep Learning"];
+const CERTS = ["Google Cloud","AWS","Cisco","Microsoft","Coursera","Udemy","NPTEL"];
+const SOFT_SKILLS = [["communication","Communication"],["leadership","Leadership"],["teamwork","Teamwork"],["problem_solving","Problem Solving"],["critical_thinking","Critical Thinking"],["presentation","Presentation Skills"]];
+const CAREER_GOALS = ["Software Engineer","AI Engineer","Data Scientist","Cloud Engineer","Cyber Security","Game Developer","Research","Higher Studies","Startup"];
+const STUDY_STYLES = ["Videos","Books","Practice Coding","Notes","AI Tutor"];
+
+function buildChecklist(container, items, prefix){
+  container.innerHTML = items.map(item => `
+    <label class="check-item"><input type="checkbox" value="${item}" class="${prefix}-check" /> ${item}</label>
+  `).join('');
+}
+buildChecklist(document.getElementById('techSkillGrid'), TECH_SKILLS, 'tech');
+buildChecklist(document.getElementById('certGrid'), CERTS, 'cert');
+buildChecklist(document.getElementById('studyStyleGrid'), STUDY_STYLES, 'style');
+
+document.getElementById('softSkillsList').innerHTML = SOFT_SKILLS.map(([key,label]) => `
+  <div class="rating-row">
+    <span class="rlabel">${label}</span>
+    <div class="stars" data-key="${key}">
+      ${[1,2,3,4,5].map(n => `<div class="star" data-val="${n}">${n}</div>`).join('')}
+    </div>
+  </div>
+`).join('');
+document.querySelectorAll('#screen-profile .stars').forEach(group => {
+  group.addEventListener('click', e => {
+    const star = e.target.closest('.star');
+    if(!star) return;
+    const val = parseInt(star.dataset.val);
+    group.dataset.selected = val;
+    group.querySelectorAll('.star').forEach(s => s.classList.toggle('active', parseInt(s.dataset.val) <= val));
+  });
+});
+
+document.getElementById('careerGoalGrid').innerHTML = CAREER_GOALS.map(g => `<div class="goal-item" data-goal="${g}">${g}</div>`).join('');
+document.querySelectorAll('#screen-profile .goal-item').forEach(item => {
+  item.addEventListener('click', () => {
+    document.querySelectorAll('#screen-profile .goal-item').forEach(g => g.classList.remove('active'));
+    item.classList.add('active');
+  });
+});
+
+const dotsWrap = document.getElementById('stepDots');
+dotsWrap.innerHTML = Array.from({length: TOTAL_STEPS}, (_,i)=>`<div class="step-dot" data-i="${i}"></div>`).join('');
+
+function renderStepUI(){
+  document.querySelectorAll('#screen-profile .step').forEach(s => s.classList.toggle('active', parseInt(s.dataset.step) === currentStep));
+  document.getElementById('progressFill').style.width = Math.round(((currentStep+1)/TOTAL_STEPS)*100) + '%';
+  document.getElementById('stepLabel').textContent = `Step ${currentStep+1} of ${TOTAL_STEPS}`;
+  document.getElementById('stepName').textContent = STEP_NAMES[currentStep];
+  document.querySelectorAll('#screen-profile .step-dot').forEach(d=>{
+    const i = parseInt(d.dataset.i);
+    d.classList.toggle('done', i < currentStep);
+    d.classList.toggle('current', i === currentStep);
+  });
+  document.getElementById('backBtn').disabled = currentStep === 0;
+  document.getElementById('nextBtn').textContent = currentStep === TOTAL_STEPS-1 ? 'Analyze My Profile & Continue' : 'Next';
+}
+
+function hideProfileAlert(){ document.getElementById('profileAlertBox').style.display = 'none'; }
+function showProfileAlert(msg){
+  const box = document.getElementById('profileAlertBox');
+  box.textContent = msg; box.style.display = 'block';
+}
+
+function validateStep(step){
+  if(step === 0){
+    const name = document.getElementById('b_full_name').value.trim();
+    const email = document.getElementById('b_email').value.trim();
+    const sem = document.getElementById('b_semester').value;
+    const roll = document.getElementById('b_roll_number').value.trim();
+    if(!name || !email || !sem || !roll){
+      showProfileAlert('Please fill in Full Name, Email, Semester and Roll Number to continue.');
+      return false;
+    }
+  }
+  hideProfileAlert();
+  return true;
+}
+
+document.getElementById('nextBtn').addEventListener('click', async () => {
+  if(!validateStep(currentStep)) return;
+  if(currentStep < TOTAL_STEPS - 1){
+    currentStep++;
+    renderStepUI();
+    window.scrollTo({top:0, behavior:'smooth'});
+  } else {
+    await submitProfile();
+  }
+});
+document.getElementById('backBtn').addEventListener('click', () => {
+  if(currentStep > 0){
+    currentStep--;
+    renderStepUI();
+    window.scrollTo({top:0, behavior:'smooth'});
+  }
+});
+
+function checkedValues(cls){
+  return Array.from(document.querySelectorAll('.'+cls+':checked')).map(el => el.value);
+}
+function numOrNull(id){
+  const v = document.getElementById(id).value;
+  return v === '' ? null : Number(v);
+}
+function strOrNull(id){
+  const v = document.getElementById(id).value.trim();
+  return v === '' ? null : v;
+}
+
+async function submitProfile(){
+  const activeGoal = document.querySelector('#screen-profile .goal-item.active');
+  const softSkills = {};
+  document.querySelectorAll('#screen-profile .stars').forEach(g => { softSkills[g.dataset.key] = g.dataset.selected ? parseInt(g.dataset.selected) : null; });
+
+  const payload = {
+    basic: {
+      student_id: strOrNull('b_student_id'), full_name: strOrNull('b_full_name'), email: strOrNull('b_email'),
+      phone: strOrNull('b_phone'), semester: numOrNull('b_semester'), division: strOrNull('b_division'),
+      roll_number: strOrNull('b_roll_number'), department: 'Computer Engineering', dob: strOrNull('b_dob'),
+    },
+    academic: {
+      cgpa: numOrNull('a_cgpa'), current_gpa: numOrNull('a_current_gpa'),
+      marks: {
+        mathematics: numOrNull('a_math'), programming: numOrNull('a_prog'), database: numOrNull('a_db'),
+        operating_systems: numOrNull('a_os'), computer_networks: numOrNull('a_net'),
+        data_structures: numOrNull('a_ds'), oop: numOrNull('a_oop'),
+      }
+    },
+    attendance: {
+      overall_pct: numOrNull('att_overall'), late_pct: numOrNull('att_late_pct'),
+      leave_count: numOrNull('att_leave_count'), consecutive_absent_days: numOrNull('att_consecutive_absent'),
+      subject_wise: {
+        programming: numOrNull('att_prog'), mathematics: numOrNull('att_math'), database: numOrNull('att_db'),
+        operating_systems: numOrNull('att_os'), computer_networks: numOrNull('att_net'), data_structures: numOrNull('att_ds'),
+      }
+    },
+    assignments: {
+      total: numOrNull('as_total'), submitted: numOrNull('as_submitted'),
+      late_submission: numOrNull('as_late'), missing: numOrNull('as_missing'), avg_score: numOrNull('as_avg'),
+    },
+    coding_skills: {
+      languages: checkedValues('lang-check'), skill_level: strOrNull('cs_skill_level'),
+      leetcode_solved: numOrNull('cs_leetcode'), codechef_rating: numOrNull('cs_codechef'),
+      hackerrank_stars: numOrNull('cs_hackerrank_stars'), github_repos: numOrNull('cs_github_repos'),
+    },
+    projects: {
+      count: numOrNull('pr_count'), major: numOrNull('pr_major'), mini: numOrNull('pr_mini'),
+      ai_projects: numOrNull('pr_ai'), web_projects: numOrNull('pr_web'),
+      mobile_apps: numOrNull('pr_mobile'), cloud_projects: numOrNull('pr_cloud'),
+    },
+    internship: {
+      completed: document.getElementById('in_completed').value || null,
+      company: strOrNull('in_company'), duration: strOrNull('in_duration'), domain: strOrNull('in_domain'),
+    },
+    technical_skills: checkedValues('tech-check'),
+    certifications: checkedValues('cert-check'),
+    soft_skills: softSkills,
+    career_goal: activeGoal ? activeGoal.dataset.goal : null,
+    study_habits: { hours_per_day: strOrNull('sh_hours'), style: checkedValues('style-check') },
+    placement_readiness: {
+      dsa: numOrNull('pl_dsa'), sql: numOrNull('pl_sql'), aptitude: numOrNull('pl_aptitude'),
+      communication: numOrNull('pl_communication'), mock_interview_score: numOrNull('pl_mock_interview'),
+      resume_uploaded: document.getElementById('pl_resume_uploaded').value || null,
+    },
+    extra_activities: {
+      hackathons_won: numOrNull('ea_hackathons_won'), hackathons_participated: numOrNull('ea_hackathons_participated'),
+      technical_clubs: strOrNull('ea_technical_clubs'), open_source_contributions: numOrNull('ea_open_source'),
+      volunteer_work: strOrNull('ea_volunteer'), sports: strOrNull('ea_sports'),
+    },
+  };
+
+  document.getElementById('profileOverlay').classList.add('show');
+  const { ok, json } = await postJSON('/api/profile', payload);
+  document.getElementById('profileOverlay').classList.remove('show');
+
+  if(!ok){
+    showProfileAlert(json.error || 'Could not save your profile. Please try again.');
+    return;
+  }
+
+  // Also seed the predictor with what we just collected, where possible.
+  prefillPredictorFromProfile(payload);
+  showScreen('dashboard');
+  loadMetrics();
+  loadAnomalies();
+  refreshProfileBanner();
+  loadMentorProfile();
+  // Keep the My Profile tab in sync if the user goes back to it.
+  profileDashLoaded = false;
+}
+
+function prefillPredictorFromProfile(payload){
+  try{
+    if(payload.attendance && payload.attendance.overall_pct != null) setSlider('pr_attendance', payload.attendance.overall_pct);
+    if(payload.assignments && payload.assignments.avg_score != null) setSlider('pr_assignment', payload.assignments.avg_score);
+    if(payload.academic && payload.academic.cgpa != null) setSlider('pr_prevgpa', payload.academic.cgpa);
+    if(payload.projects && payload.projects.count != null){
+      const pct = Math.max(0, Math.min(100, Math.round((payload.projects.count / 8) * 100)));
+      setSlider('pr_project', pct);
+    }
+    if(payload.study_habits && payload.study_habits.hours_per_day){
+      const h = payload.study_habits.hours_per_day === '5+' ? 6 : Number(payload.study_habits.hours_per_day);
+      if(!isNaN(h)) setSlider('pr_studyhours', h);
+    }
+    if(payload.coding_skills){
+      const lc = payload.coding_skills.leetcode_solved || 0;
+      const repos = payload.coding_skills.github_repos || 0;
+      const codingScore = Math.max(0, Math.min(100, Math.round((lc/2 + repos*2))));
+      setSlider('pr_coding', codingScore);
+    }
+  }catch(e){ /* prefill is best-effort only */ }
+  if(typeof refreshWhatIfSimulator === 'function') refreshWhatIfSimulator();
+}
+function setSlider(id, value){
+  const el = document.getElementById(id);
+  if(!el) return;
+  el.value = value;
+  el.dispatchEvent(new Event('input'));
+}
+
+document.getElementById('backToDashboardBtn').addEventListener('click', () => showScreen('dashboard'));
+
+renderStepUI();
+
+/* ================================================================
+   DASHBOARD LOGIC
+   ================================================================ */
+const METRIC_LABELS = {
+  avg_gpa:"Avg GPA", attendance_rate_pct:"Attendance %", dropout_risk_pct:"Dropout Risk %", assignment_completion_pct:"Assignments %",
+  certification_completion_pct:"Certifications %", skill_gap_index:"Skill Gap Index", job_placement_rate_pct:"Placement %", employer_satisfaction_pct:"Employer Sat. %",
+  internet_access_pct:"Internet Access %", scholarship_disbursement_pct:"Scholarships %", enrollment_rate_pct:"Enrollment %", resource_equity_index:"Equity Index",
+  adult_literacy_enrollment:"Literacy Enrollment", online_course_completion_pct:"Course Completion %", community_center_usage_weekly:"Center Usage / wk", upskilling_participation_pct:"Upskilling %",
+};
+const DOMAIN_DOTS = { student_performance:'var(--gold)', skills_career:'var(--teal)', access_equity:'var(--violet)', lifelong_learning:'var(--coral)' };
+
+function sparkSvg(values, color){
+  if(!values || values.length < 2) return '';
+  const w = 100, h = 28, min = Math.min(...values), max = Math.max(...values);
+  const range = (max - min) || 1;
+  const pts = values.map((v,i) => {
+    const x = (i/(values.length-1))*w;
+    const y = h - ((v-min)/range)*h;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+    <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>`;
+}
+function fmt(v){ return typeof v === 'number' ? (Number.isInteger(v) ? v : v.toFixed(1)) : v; }
+
+async function loadMetrics(){
+  try{
+    const res = await fetch('/api/metrics');
+    const json = await res.json();
+    document.getElementById('updatedLabel').textContent = 'updated ' + new Date(json.updated).toLocaleString();
+
+    const grid = document.getElementById('domainGrid');
+    const entries = Object.entries(json.data || {});
+    grid.innerHTML = entries.map(([key, block]) => {
+      const dotColor = DOMAIN_DOTS[key] || 'var(--gold)';
+      const metricEntries = Object.entries(block.metrics);
+      const stats = metricEntries.map(([m, series]) => {
+        const latest = series[series.length-1];
+        const prev = series.length > 1 ? series[series.length-2] : latest;
+        const delta = +(latest - prev).toFixed(2);
+        const dir = delta === 0 ? '' : (delta > 0 ? 'up' : 'down');
+        const arrow = delta === 0 ? '·' : (delta > 0 ? '▲' : '▼');
+        return `<div class="mini-stat">
+          <div class="label">${METRIC_LABELS[m] || m}</div>
+          <div class="val-row"><span class="val">${fmt(latest)}</span><span class="delta ${dir}">${arrow} ${Math.abs(delta)}</span></div>
+          ${sparkSvg(series, dotColor)}
+        </div>`;
+      }).join('');
+      const note = block.notes && block.notes.length ? block.notes[0] : '';
+      return `<div class="domain-card">
+        <div class="dtitle"><span class="dot" style="background:${dotColor};"></span>${block.domain}</div>
+        <div class="mini-stats">${stats}</div>
+        <div class="note">${note}</div>
+      </div>`;
+    }).join('');
+  }catch(e){
+    document.getElementById('domainGrid').innerHTML = '<div class="anomaly-empty">Could not load your overview. Refresh to try again.</div>';
+  }
+}
+
+async function loadAnomalies(){
+  try{
+    const res = await fetch('/api/anomalies');
+    const json = await res.json();
+    const strip = document.getElementById('anomalyStrip');
+    if(!json.anomalies || json.anomalies.length === 0){
+      strip.innerHTML = '<span class="anomaly-empty">Nothing unusual right now — everything is close to baseline.</span>';
+      return;
+    }
+    strip.innerHTML = json.anomalies.map(a => `
+      <div class="anomaly-chip ${a.direction}">
+        <span class="arrow">${a.direction === 'spike' ? '▲' : '▼'}</span>
+        <span>${METRIC_LABELS[a.metric] || a.metric} — ${a.pct_change > 0 ? '+' : ''}${a.pct_change}%</span>
+      </div>`).join('');
+  }catch(e){
+    document.getElementById('anomalyStrip').innerHTML = '<span class="anomaly-empty">Could not check for anomalies.</span>';
+  }
+}
+
+function appendMsg(role, text, tags){
+  const log = document.getElementById('chatLog');
+  const div = document.createElement('div');
+  div.className = 'msg ' + role;
+  div.innerHTML = text.replace(/\n/g,'<br>');
+  if(tags && tags.length){
+    const tagWrap = document.createElement('div');
+    tagWrap.className = 'tags';
+    tagWrap.innerHTML = tags.map(t => `<span class="tag">${t.replace(/_/g,' ')}</span>`).join('');
+    div.appendChild(tagWrap);
+  }
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+async function sendChat(question){
+  const q = (question || document.getElementById('chatInput').value).trim();
+  if(!q) return;
+  appendMsg('user', q);
+  document.getElementById('chatInput').value = '';
+  const sendBtn = document.getElementById('chatSendBtn');
+  sendBtn.disabled = true; sendBtn.textContent = 'Thinking…';
+  const { ok, json } = await postJSON('/api/chat', { message: q });
+  if(!ok){ appendMsg('ai', json.error || 'Something went wrong answering that.'); }
+  else{ appendMsg('ai', json.answer, json.domains_used); }
+  sendBtn.disabled = false; sendBtn.textContent = 'Ask';
+}
+document.getElementById('chatSendBtn').addEventListener('click', () => sendChat());
+document.getElementById('chatInput').addEventListener('keydown', e => { if(e.key === 'Enter') sendChat(); });
+document.querySelectorAll('#screen-dashboard .ask-chip').forEach(chip => chip.addEventListener('click', () => sendChat(chip.dataset.q)));
+
+document.getElementById('genInsightsBtn').addEventListener('click', async () => {
+  const btn = document.getElementById('genInsightsBtn');
+  const grid = document.getElementById('insightGrid');
+  btn.disabled = true; btn.textContent = 'Generating…';
+  grid.innerHTML = '<div class="insight-placeholder">Analyzing your data…</div>';
+  const { ok, json } = await postJSON('/api/insights', {});
+  if(!ok){
+    grid.innerHTML = `<div class="insight-placeholder">${json.error || 'Could not generate insights. Please try again.'}</div>`;
+  } else {
+    grid.innerHTML = (json.insights || []).map(c => `
+      <div class="insight-card ${c.severity}">
+        <h4>${c.title}</h4>
+        <p>${c.insight}</p>
+        ${c.recommendation ? `<div class="rec"><b>Do next</b> — ${c.recommendation}</div>` : ''}
+      </div>`).join('') || '<div class="insight-placeholder">No insights came back — try again.</div>';
+  }
+  btn.disabled = false; btn.textContent = 'Generate Insights';
+});
+
+document.getElementById('completeProfileBtn').addEventListener('click', () => showScreen('profile'));
+
+/* ================================================================
+   FEATURE 2 — AI Academic Performance Prediction (client-side model)
+   ================================================================ */
+const PREDICT_SLIDERS = [
+  { id:'pr_attendance',  suffix:'%',  label:'Attendance' },
+  { id:'pr_assignment',  suffix:'',   label:'Assignment Marks' },
+  { id:'pr_quiz',        suffix:'',   label:'Quiz Marks' },
+  { id:'pr_internal',    suffix:'',   label:'Internal Marks' },
+  { id:'pr_prevgpa',     suffix:'',   label:'Previous GPA' },
+  { id:'pr_coding',      suffix:'',   label:'Coding Activity' },
+  { id:'pr_project',     suffix:'%',  label:'Project Completion' },
+  { id:'pr_studyhours',  suffix:'h',  label:'Study Hours' },
+];
+PREDICT_SLIDERS.forEach(cfg => {
+  const el = document.getElementById(cfg.id);
+  const out = document.getElementById(cfg.id + '_val');
+  el.addEventListener('input', () => {
+    out.textContent = el.value + cfg.suffix;
+    // Feature 5 stays in sync with whatever the predictor sliders currently say.
+    if(typeof refreshWhatIfSimulator === 'function') refreshWhatIfSimulator();
+  });
+});
+
+/*
+  Weighted model — every factor is normalized to 0-100, then combined
+  using the weights below (they sum to 1.0). This is intentionally
+  transparent so a student can see exactly why a number came out the
+  way it did, rather than treating it as a black box. Also reused by
+  Feature 5 (What-if Simulator) and Feature 6 (Explainable AI) so every
+  number on the dashboard comes from this one shared, visible formula.
+*/
+const PREDICT_WEIGHTS = {
+  attendance: 0.15,
+  assignment: 0.15,
+  quiz: 0.10,
+  internal: 0.15,
+  prevgpa: 0.20,   // previous GPA (x10 to a 0-100 scale) carries the most weight
+  coding: 0.10,
+  project: 0.10,
+  studyhours: 0.05, // capped at 8h/day = 100
+};
+const PREDICT_FACTOR_LABELS = {
+  attendance:'Attendance', assignment:'Assignment Scores', quiz:'Quiz Performance',
+  internal:'Internal Marks', prevgpa:'Previous Semester GPA', coding:'Coding Activity',
+  project:'Project Completion', studyhours:'Daily Study Hours',
+};
+const PREDICT_FACTOR_COLORS = {
+  attendance:'var(--gold)', assignment:'var(--teal)', quiz:'var(--violet)', internal:'var(--coral)',
+  prevgpa:'var(--gold)', coding:'var(--teal)', project:'var(--violet)', studyhours:'var(--coral)',
+};
+
+async function runPrediction(){
+  const btn = document.getElementById('runPredictBtn');
+  btn.disabled = true; btn.textContent = 'Predicting…';
+
+  const raw = {
+    attendance: Number(document.getElementById('pr_attendance').value),
+    assignment: Number(document.getElementById('pr_assignment').value),
+    quiz: Number(document.getElementById('pr_quiz').value),
+    internal: Number(document.getElementById('pr_internal').value),
+    prevgpa: Number(document.getElementById('pr_prevgpa').value),
+    coding: Number(document.getElementById('pr_coding').value),
+    project: Number(document.getElementById('pr_project').value),
+    studyhours: Number(document.getElementById('pr_studyhours').value),
+  };
+
+  // Try the backend first — it runs the same formula server-side, saves
+  // the result for next time, and adds a short AI-narrated explanation.
+  const { ok, json } = await postJSON('/api/predict-performance', {
+    attendance_pct: raw.attendance, assignment_marks: raw.assignment, quiz_marks: raw.quiz,
+    internal_marks: raw.internal, previous_gpa: raw.prevgpa, coding_activity: raw.coding,
+    project_completion_pct: raw.project, study_hours: raw.studyhours,
+  });
+
+  if(ok){
+    renderPredictionResult({
+      predictedScore: json.predicted_score, predictedGPA: json.predicted_gpa,
+      tier: json.tier, tierClass: json.tier.toLowerCase().replace(/\s+/g,'-').replace('at-risk','risk'),
+      contributions: Object.fromEntries(json.factor_breakdown.map(f => [f.factor, f.points])),
+      labels: Object.fromEntries(json.factor_breakdown.map(f => [f.factor, f.label])),
+      narration: json.narration,
+    });
+    btn.disabled = false; btn.textContent = 'Predict My Performance';
+    if(typeof refreshWhatIfSimulator === 'function') refreshWhatIfSimulator();
+    return;
+  }
+
+  // Backend not reachable/misconfigured — fall back to the instant local calc.
+  const normalized = {
+    attendance: raw.attendance,
+    assignment: raw.assignment,
+    quiz: raw.quiz,
+    internal: raw.internal,
+    prevgpa: Math.min(100, raw.prevgpa * 10),
+    coding: raw.coding,
+    project: raw.project,
+    studyhours: Math.min(100, (raw.studyhours / 8) * 100),
+  };
+
+  let predictedScore = 0;
+  const contributions = {};
+  Object.keys(PREDICT_WEIGHTS).forEach(key => {
+    const points = normalized[key] * PREDICT_WEIGHTS[key];
+    contributions[key] = points;
+    predictedScore += points;
+  });
+  predictedScore = Math.max(0, Math.min(100, predictedScore));
+  const predictedGPA = (predictedScore / 10).toFixed(2);
+
+  let tier, tierClass;
+  if(predictedScore >= 85){ tier = 'Excellent'; tierClass = 'excellent'; }
+  else if(predictedScore >= 70){ tier = 'Good'; tierClass = 'good'; }
+  else if(predictedScore >= 55){ tier = 'Average'; tierClass = 'average'; }
+  else { tier = 'At Risk'; tierClass = 'risk'; }
+
+  const labels = {
+    attendance:'attendance', assignment:'assignment scores', quiz:'quiz performance',
+    internal:'internal marks', prevgpa:'previous semester GPA', coding:'coding activity',
+    project:'project completion', studyhours:'daily study hours',
+  };
+  renderPredictionResult({ predictedScore, predictedGPA, tier, tierClass, contributions, labels });
+  btn.disabled = false; btn.textContent = 'Predict My Performance';
+  if(typeof refreshWhatIfSimulator === 'function') refreshWhatIfSimulator();
+}
+
+function renderPredictionResult({ predictedScore, predictedGPA, tier, tierClass, contributions, labels, narration }){
+  const box = document.getElementById('predictResult');
+  box.classList.remove('empty');
+
+  const sortedFactors = Object.entries(contributions).sort((a,b) => b[1] - a[1]);
+  const maxContribution = Math.max(...sortedFactors.map(([,v]) => v), 1);
+
+  const breakdownHTML = sortedFactors.map(([key, points]) => {
+    const pct = Math.max(4, Math.round((points / maxContribution) * 100));
+    return `<div class="brow">
+      <div class="blabel"><span>${labels[key]}</span><span>${points.toFixed(1)} pts</span></div>
+      <div class="btrack"><div class="bfill" style="width:${pct}%;"></div></div>
+    </div>`;
+  }).join('');
+
+  const weakestKey = sortedFactors[sortedFactors.length-1][0];
+  const tip = narration || (`Your ${labels[weakestKey]} is contributing the least right now. Improving it even modestly `
+    + `will move the predicted GPA up faster than any other single factor.`);
+
+  box.innerHTML = `
+    <div class="gauge-wrap">
+      <div class="gauge-numbers">
+        <div class="big">${predictedGPA}<span>/10 predicted GPA</span></div>
+        <div class="big" style="font-size:16px;margin-top:4px;color:var(--text-mid);">${predictedScore.toFixed(1)}<span>/100 score</span></div>
+        <div class="tier ${tierClass}">${tier}</div>
+      </div>
+    </div>
+    <div class="breakdown">${breakdownHTML}</div>
+    <div class="predict-tip"><b>Do next</b> — ${tip}</div>
+  `;
+}
+
+/* Restore whatever the student last predicted, so it isn't lost on reload. */
+async function loadSavedPrediction(){
+  try{
+    const res = await fetch('/api/predict-performance');
+    if(!res.ok) return;
+    const json = await res.json();
+    if(!json.has_prediction) return;
+
+    const i = json.inputs;
+    setSlider('pr_attendance', i.attendance_pct);
+    setSlider('pr_assignment', i.assignment_marks);
+    setSlider('pr_quiz', i.quiz_marks);
+    setSlider('pr_internal', i.internal_marks);
+    setSlider('pr_prevgpa', i.previous_gpa);
+    setSlider('pr_coding', i.coding_activity);
+    setSlider('pr_project', i.project_completion_pct);
+    setSlider('pr_studyhours', i.study_hours);
+
+    const r = json.result;
+    renderPredictionResult({
+      predictedScore: r.predicted_score, predictedGPA: r.predicted_gpa, tier: r.tier,
+      tierClass: r.tier.toLowerCase().replace(/\s+/g,'-').replace('at-risk','risk'),
+      contributions: Object.fromEntries(r.factor_breakdown.map(f => [f.factor, f.points])),
+      labels: Object.fromEntries(r.factor_breakdown.map(f => [f.factor, f.label])),
+      narration: r.narration,
+    });
+  }catch(e){ /* no saved prediction yet — leave the empty state as-is */ }
+  if(typeof refreshWhatIfSimulator === 'function') refreshWhatIfSimulator();
+}
+
+document.getElementById('runPredictBtn').addEventListener('click', runPrediction);
+document.getElementById('resetPredictBtn').addEventListener('click', () => {
+  const defaults = { pr_attendance:85, pr_assignment:78, pr_quiz:72, pr_internal:75, pr_prevgpa:7.5, pr_coding:65, pr_project:70, pr_studyhours:3 };
+  Object.entries(defaults).forEach(([id, val]) => setSlider(id, val));
+  const box = document.getElementById('predictResult');
+  box.classList.add('empty');
+  box.textContent = 'Fill in the sliders and click "Predict My Performance" to see your projected GPA, performance tier, and the factors driving it.';
+  if(typeof refreshWhatIfSimulator === 'function') refreshWhatIfSimulator();
+});
+
+/* ================================================================
+   FEATURE 5 — AI What-if Simulator (client-side, live recalculation)
+   ================================================================
+   Reuses the exact same PREDICT_WEIGHTS formula as Feature 2, so moving
+   the attendance slider here recomputes Semester GPA the same way the
+   predictor above would — plus a transparent Placement Readiness score
+   built from attendance, coding activity, project completion, and GPA.
+*/
+function getCurrentPredictorValues(){
+  return {
+    attendance: Number(document.getElementById('pr_attendance').value),
+    assignment: Number(document.getElementById('pr_assignment').value),
+    quiz: Number(document.getElementById('pr_quiz').value),
+    internal: Number(document.getElementById('pr_internal').value),
+    prevgpa: Number(document.getElementById('pr_prevgpa').value),
+    coding: Number(document.getElementById('pr_coding').value),
+    project: Number(document.getElementById('pr_project').value),
+    studyhours: Number(document.getElementById('pr_studyhours').value),
+  };
+}
+function computeGPAScore(vals){
+  const normalized = {
+    attendance: vals.attendance, assignment: vals.assignment, quiz: vals.quiz, internal: vals.internal,
+    prevgpa: Math.min(100, vals.prevgpa * 10), coding: vals.coding, project: vals.project,
+    studyhours: Math.min(100, (vals.studyhours / 8) * 100),
+  };
+  let score = 0;
+  Object.keys(PREDICT_WEIGHTS).forEach(k => { score += normalized[k] * PREDICT_WEIGHTS[k]; });
+  return Math.max(0, Math.min(100, score));
+}
+function computePlacementReadiness(vals){
+  // A second, equally transparent weighting — different inputs from the
+  // GPA model on purpose, since placement readiness is driven more by
+  // coding/project strength than by quiz or internal marks.
+  const normalized = {
+    attendance: vals.attendance,
+    coding: vals.coding,
+    project: vals.project,
+    prevgpa: Math.min(100, vals.prevgpa * 10),
+  };
+  const score = normalized.attendance * 0.25 + normalized.coding * 0.35
+    + normalized.project * 0.25 + normalized.prevgpa * 0.15;
+  return Math.max(0, Math.min(100, Math.round(score)));
+}
+function updateWhatIfResult(){
+  const base = getCurrentPredictorValues();
+  const hypoAttendance = Number(document.getElementById('wi_attendance').value);
+  document.getElementById('wi_attendance_val').textContent = hypoAttendance + '%';
+
+  const oldScore = computeGPAScore(base);
+  const oldGPA = (oldScore / 10).toFixed(2);
+  const oldPlacement = computePlacementReadiness(base);
+
+  const newVals = Object.assign({}, base, { attendance: hypoAttendance });
+  const newScore = computeGPAScore(newVals);
+  const newGPA = (newScore / 10).toFixed(2);
+  const newPlacement = computePlacementReadiness(newVals);
+
+  document.getElementById('simGpaOld').textContent = oldGPA;
+  document.getElementById('simGpaNew').textContent = newGPA;
+  const gpaDelta = (Number(newGPA) - Number(oldGPA));
+  const gpaDeltaEl = document.getElementById('simGpaDelta');
+  gpaDeltaEl.textContent = (gpaDelta >= 0 ? '+' : '') + gpaDelta.toFixed(1);
+  gpaDeltaEl.className = 'sim-delta ' + (gpaDelta > 0 ? 'up' : gpaDelta < 0 ? 'down' : '');
+
+  document.getElementById('simPlacementOld').textContent = oldPlacement + '%';
+  document.getElementById('simPlacementNew').textContent = newPlacement + '%';
+  const placementDelta = newPlacement - oldPlacement;
+  const placementDeltaEl = document.getElementById('simPlacementDelta');
+  placementDeltaEl.textContent = (placementDelta >= 0 ? '+' : '') + placementDelta + '%';
+  placementDeltaEl.className = 'sim-delta ' + (placementDelta > 0 ? 'up' : placementDelta < 0 ? 'down' : '');
+}
+function refreshWhatIfSimulator(){
+  const base = getCurrentPredictorValues();
+  document.getElementById('wiCurrentVal').textContent = base.attendance + '%';
+  // Re-center the hypothetical slider on the current real attendance value
+  // whenever the underlying predictor inputs change, so "If Attendance
+  // Becomes" always starts from "where you are right now".
+  setSlider('wi_attendance', base.attendance);
+  updateWhatIfResult();
+}
+document.getElementById('wi_attendance').addEventListener('input', updateWhatIfResult);
+
+/* ================================================================
+   FEATURE 6 — Explainable AI (renders the shared PREDICT_WEIGHTS)
+   ================================================================ */
+function renderExplainFactors(){
+  const wrap = document.getElementById('explainFactors');
+  if(!wrap) return;
+  const sorted = Object.entries(PREDICT_WEIGHTS).sort((a,b) => b[1] - a[1]);
+  const maxWeight = Math.max(...sorted.map(([,w]) => w));
+  wrap.innerHTML = sorted.map(([key, w]) => {
+    const pct = Math.round(w * 100);
+    const barWidth = Math.max(6, Math.round((w / maxWeight) * 100));
+    return `<div class="explain-factor">
+      <div class="ef-row"><span class="ef-name">${PREDICT_FACTOR_LABELS[key] || key}</span><span class="ef-pct">${pct}%</span></div>
+      <div class="ef-track"><div class="ef-fill" style="width:${barWidth}%;background:${PREDICT_FACTOR_COLORS[key] || 'var(--gold)'};"></div></div>
+    </div>`;
+  }).join('');
+}
+
+/* ================================================================
+   FEATURE 7 — AI Early Warning System (rule-based, reads MENTOR_KB.profile)
+   ================================================================ */
+const EW_SUBJECT_LABELS = {
+  mathematics:'Mathematics', programming:'Programming', database:'Database',
+  operating_systems:'Operating Systems', computer_networks:'Computer Networks', data_structures:'Data Structures',
+};
+function renderEarlyWarning(){
+  const wrap = document.getElementById('warningCardWrap');
+  if(!wrap) return;
+  const subjSel = document.getElementById('ew_subject');
+  const subject = subjSel.value;
+  const subjLabel = EW_SUBJECT_LABELS[subject] || subject;
+  const profile = MENTOR_KB.profile;
+
+  if(!profile){
+    wrap.innerHTML = `<div class="warning-card safe">
+      <div class="warning-head"><span class="warning-icon">📋</span><h4 class="warning-title">No profile data yet</h4></div>
+      <ul class="warning-reasons"><li>Complete your profile to get a personalized early-warning check for ${subjLabel}.</li></ul>
+    </div>`;
+    return;
+  }
+
+  const marks = (profile.academic && profile.academic.marks) ? profile.academic.marks[subject] : null;
+  const subjAttendance = (profile.attendance && profile.attendance.subject_wise) ? profile.attendance.subject_wise[subject] : null;
+  const overallAttendance = profile.attendance ? profile.attendance.overall_pct : null;
+  const missingAssignments = profile.assignments ? profile.assignments.missing : null;
+  const consecutiveAbsent = profile.attendance ? profile.attendance.consecutive_absent_days : null;
+
+  let riskPoints = 0;
+  const reasons = [];
+
+  if(marks !== null && marks !== undefined){
+    if(marks < 50){ riskPoints += 40; reasons.push(`Marks in ${subjLabel} are ${marks}/100 — well below a safe passing margin.`); }
+    else if(marks < 65){ riskPoints += 22; reasons.push(`Marks in ${subjLabel} are ${marks}/100 — on the lower side.`); }
+  }
+  if(subjAttendance !== null && subjAttendance !== undefined){
+    if(subjAttendance < 65){ riskPoints += 30; reasons.push(`Attendance in ${subjLabel} is ${subjAttendance}% — below the typical minimum requirement.`); }
+    else if(subjAttendance < 75){ riskPoints += 15; reasons.push(`Attendance in ${subjLabel} is ${subjAttendance}% — close to the risk threshold.`); }
+  }
+  if(missingAssignments && missingAssignments > 0){
+    riskPoints += Math.min(15, missingAssignments * 5);
+    reasons.push(`${missingAssignments} assignment(s) are still missing overall, which compounds subject-level risk.`);
+  }
+  if(consecutiveAbsent && consecutiveAbsent >= 3){
+    riskPoints += 15;
+    reasons.push(`${consecutiveAbsent} consecutive absent days were recorded recently.`);
+  }
+  if(overallAttendance !== null && overallAttendance !== undefined && overallAttendance < 70){
+    riskPoints += 10;
+    reasons.push(`Overall attendance (${overallAttendance}%) is also trending low.`);
+  }
+
+  riskPoints = Math.max(0, Math.min(100, Math.round(riskPoints)));
+  const isAtRisk = riskPoints >= 35;
+
+  if(reasons.length === 0){
+    reasons.push(`No strong risk signals found for ${subjLabel} in your saved profile.`);
+  }
+
+  wrap.innerHTML = `<div class="warning-card ${isAtRisk ? '' : 'safe'}">
+    <div class="warning-head">
+      <span class="warning-icon">${isAtRisk ? '⚠️' : '✅'}</span>
+      <h4 class="warning-title">${subjLabel} — ${isAtRisk ? 'At Risk' : 'On Track'}</h4>
+    </div>
+    <div class="warning-conf">
+      <span class="wconf-label">Risk Confidence</span>
+      <span class="wconf-val">${riskPoints}%</span>
+    </div>
+    <ul class="warning-reasons">${reasons.map(r => `<li>${r}</li>`).join('')}</ul>
+  </div>`;
+}
+document.getElementById('ew_subject').addEventListener('change', renderEarlyWarning);
+
+/* ================================================================
+   FEATURE 3 — AI Study Planner
+   ================================================================
+   The day-by-day schedule is built entirely client-side (instant,
+   reproducible, no network dependency): subjects rotate through
+   evening (and, if there's room, morning) study blocks, with weak
+   topics getting longer blocks and more frequent slots, and intensity
+   (blocks/day) increasing the closer the exam gets. The backend's
+   /api/study-plan only adds a short AI-narrated prioritization tip on
+   top of that same schedule — if it's unreachable, a plain rule-based
+   tip is shown instead so the planner always works.
+   ================================================================ */
+function parseCsvList(str){
+  return (str || '').split(',').map(s => s.trim()).filter(Boolean);
+}
+function daysUntilExam(dateStr){
+  const now = new Date(); now.setHours(0,0,0,0);
+  const exam = new Date(dateStr + 'T00:00:00');
+  return Math.max(1, Math.round((exam - now) / (1000*60*60*24)));
+}
+function timeToMinutes(t){
+  const [h,m] = (t || '00:00').split(':').map(Number);
+  return (h||0) * 60 + (m||0);
+}
+function minutesToLabel(mins){
+  mins = ((mins % 1440) + 1440) % 1440;
+  const h = Math.floor(mins/60), m = mins%60;
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  let h12 = h % 12; if(h12 === 0) h12 = 12;
+  return `${h12}:${m.toString().padStart(2,'0')}${ampm}`;
+}
+
+function buildStudyPlan({ subjects, weakSet, examDays, collegeStart, collegeEnd }){
+  const DAY_NAMES = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+  const collegeStartMin = timeToMinutes(collegeStart || '08:00');
+  const collegeEndMin = timeToMinutes(collegeEnd || '15:00');
+
+  const eveningStart = collegeEndMin + 30; // 30 min buffer after college
+  const eveningEnd = 22 * 60;              // stop by 10 PM
+  const morningStart = 6 * 60;             // 6 AM
+  const morningEnd = Math.max(morningStart, collegeStartMin - 30);
+  const hasMorningWindow = morningEnd > morningStart;
+
+  const urgency = examDays <= 3 ? 'high' : examDays <= 10 ? 'medium' : 'low';
+  const blocksPerDay = urgency === 'high' ? 4 : urgency === 'medium' ? 3 : 2;
+
+  const week = [];
+  for(let d = 0; d < 7; d++){
+    const blocks = [];
+
+    // Rotate subjects across the week so every subject reappears, with
+    // weak topics slotted in more often (every other block instead of once).
+    const daySubjects = [];
+    for(let i = 0; i < blocksPerDay; i++){
+      daySubjects.push(subjects[(d + i) % subjects.length]);
+    }
+    if(weakSet.size){
+      const weakList = Array.from(weakSet);
+      const weakPick = weakList[d % weakList.length];
+      const insertAt = blocksPerDay > 1 ? 1 : 0;
+      daySubjects[insertAt] = weakPick;
+    }
+
+    let idx = 0;
+    if(hasMorningWindow){
+      blocks.push({ type:'study', subj: daySubjects[0], start: morningStart, end: morningEnd });
+      idx = 1;
+    }
+
+    let t = eveningStart;
+    for(; idx < blocksPerDay; idx++){
+      const subj = daySubjects[idx];
+      const dur = weakSet.has(subj) ? 60 : 45;
+      if(t + dur > eveningEnd) break;
+      blocks.push({ type:'study', subj, start: t, end: t + dur });
+      t += dur;
+      if(t + 15 <= eveningEnd){
+        blocks.push({ type:'break', start: t, end: t + 15 });
+        t += 15;
+      }
+    }
+    if(t + 30 <= eveningEnd){
+      const revisionSubj = weakSet.size ? Array.from(weakSet)[d % weakSet.size] : subjects[d % subjects.length];
+      blocks.push({ type:'revision', subj: revisionSubj, start: t, end: t + 30 });
+    }
+
+    week.push({ day: DAY_NAMES[d], blocks });
+  }
+  return { week, urgency, blocksPerDay };
+}
+
+function renderStudyPlan(plan, meta){
+  const week = document.getElementById('planWeek');
+  week.innerHTML = plan.week.map(day => `
+    <div class="plan-day">
+      <h5>${day.day}</h5>
+      ${day.blocks.map(b => {
+        if(b.type === 'break'){
+          return `<div class="plan-block break">Break — ${minutesToLabel(b.start)}–${minutesToLabel(b.end)}</div>`;
+        }
+        const cls = b.type === 'revision' ? 'revision' : 'study';
+        const tag = b.type === 'revision' ? 'Revision' : 'Study';
+        return `<div class="plan-block ${cls}">
+          <span class="b-subj">${tag}: ${b.subj}</span>
+          <span class="b-dur">${minutesToLabel(b.start)}–${minutesToLabel(b.end)}</span>
+        </div>`;
+      }).join('')}
+    </div>
+  `).join('');
+
+  const planMeta = document.getElementById('planMeta');
+  planMeta.classList.remove('empty');
+  const urgencyTierClass = meta.urgency === 'high' ? 'risk' : meta.urgency === 'medium' ? 'good' : 'excellent';
+  planMeta.innerHTML = `
+    <div class="gauge-numbers">
+      <div class="big" style="font-size:22px;">${meta.examDays} day${meta.examDays===1?'':'s'} <span>until exam</span></div>
+      <div class="tier ${urgencyTierClass}" style="margin-top:10px;">${meta.urgency.toUpperCase()} URGENCY — ${meta.blocksPerDay} study block${meta.blocksPerDay===1?'':'s'}/day</div>
+    </div>
+    <div class="predict-tip"><b>Do next</b> — ${meta.narration}</div>
+  `;
+}
+function renderPlanEmpty(msg){
+  const meta = document.getElementById('planMeta');
+  const week = document.getElementById('planWeek');
+  meta.classList.add('empty');
+  meta.textContent = msg;
+  week.innerHTML = '';
+}
+
+async function generateStudyPlan(){
+  const subjectsRaw = document.getElementById('sp_subjects').value.trim();
+  const weakRaw = document.getElementById('sp_weak').value.trim();
+  const examDate = document.getElementById('sp_exam_date').value;
+  const attendanceVal = document.getElementById('sp_attendance').value;
+  const collegeStart = document.getElementById('sp_college_start').value;
+  const collegeEnd = document.getElementById('sp_college_end').value;
+
+  if(!subjectsRaw || !examDate){
+    renderPlanEmpty('Please fill in your subjects and exam date, then click "Generate My Study Plan".');
+    return;
+  }
+
+  const subjects = parseCsvList(subjectsRaw);
+  const weakList = parseCsvList(weakRaw).filter(s => subjects.includes(s));
+  const weakSet = new Set(weakList);
+  const examDays = daysUntilExam(examDate);
+
+  const btn = document.getElementById('genPlanBtn');
+  btn.disabled = true; btn.textContent = 'Generating…';
+
+  const localPlan = buildStudyPlan({ subjects, weakSet, examDays, collegeStart, collegeEnd });
+
+  let narration = weakList.length
+    ? `With ${examDays} day${examDays===1?'':'s'} left, prioritize ${weakList.join(', ')} in your revision blocks — they're weighted higher across the week than your other subjects.`
+    : `With ${examDays} day${examDays===1?'':'s'} left, keep a steady rotation across all subjects and use the evening revision block for whatever felt shakiest that day.`;
+
+  // Try the backend for a sharper, AI-narrated version — safe fallback to
+  // the rule-based tip above if it isn't reachable or Groq isn't configured.
+  const { ok, json } = await postJSON('/api/study-plan', {
+    subjects, weak_topics: weakList, exam_date: examDate,
+    attendance_pct: attendanceVal ? Number(attendanceVal) : null,
+    college_start: collegeStart, college_end: collegeEnd, exam_days: examDays,
+  });
+  if(ok && json.narration) narration = json.narration;
+
+  renderStudyPlan(localPlan, { examDays, urgency: localPlan.urgency, blocksPerDay: localPlan.blocksPerDay, narration });
+  btn.disabled = false; btn.textContent = 'Generate My Study Plan';
+}
+document.getElementById('genPlanBtn').addEventListener('click', generateStudyPlan);
+document.getElementById('regenPlanBtn').addEventListener('click', generateStudyPlan);
+
+/* ================================================================
+   FEATURE 4 — Career Decision Engine (client-side model)
+   ================================================================
+   Instead of collapsing everything into one "skill match %", this
+   engine works from an explicit skills-required-per-goal map, diffs
+   it against what the student says they already have, and turns the
+   gap into three concrete, actionable numbers: which skills are
+   missing, how long they'll realistically take to learn, and the
+   estimated placement probability once that gap is closed.
+*/
+const CAREER_SKILL_REQUIREMENTS = {
+  "Software Engineer": { base: 55, skills: ["Python","Java","C++","Git","SQL","Data Structures","System Design","Docker"] },
+  "AI Engineer":        { base: 40, skills: ["Python","Machine Learning","Deep Learning","TensorFlow","PyTorch","OpenCV","Docker","FastAPI","SQL"] },
+  "Data Scientist":     { base: 45, skills: ["Python","SQL","Machine Learning","Statistics","Pandas","Data Visualization","Deep Learning"] },
+  "Cloud Engineer":     { base: 50, skills: ["Python","AWS","Google Cloud","Docker","Kubernetes","Linux","Networking"] },
+  "Cyber Security":     { base: 42, skills: ["Python","Linux","Networking","Cryptography","Ethical Hacking","Cloud Security"] },
+  "Game Developer":     { base: 38, skills: ["C++","Unity","Unreal Engine","Game Design","Mathematics","Git"] },
+  "Research":           { base: 35, skills: ["Python","Mathematics","Machine Learning","Research Methodology","Academic Writing"] },
+  "Higher Studies":     { base: 50, skills: ["Mathematics","Research Methodology","Academic Writing","English Proficiency"] },
+  "Startup":            { base: 30, skills: ["Full-Stack Development","Product Thinking","Marketing Basics","Git","Cloud Deployment"] },
+};
+
+// Average, realistic weeks to learn each skill from scratch to a usable level.
+const SKILL_LEARNING_WEEKS = {
+  "Python":2, "Java":3, "C++":3, "Git":1, "SQL":2, "Data Structures":4, "System Design":4, "Docker":1,
+  "Machine Learning":4, "Deep Learning":4, "TensorFlow":3, "PyTorch":3, "OpenCV":2, "FastAPI":1,
+  "Statistics":3, "Pandas":1, "Data Visualization":1, "AWS":3, "Google Cloud":3, "Kubernetes":3, "Linux":2,
+  "Networking":2, "Cryptography":3, "Ethical Hacking":4, "Cloud Security":3, "Unity":4, "Unreal Engine":4,
+  "Game Design":3, "Mathematics":4, "Research Methodology":3, "Academic Writing":2, "English Proficiency":2,
+  "Full-Stack Development":5, "Product Thinking":2, "Marketing Basics":2, "Cloud Deployment":2,
+};
+
+// Populate the goal dropdown from the requirements map above.
+const cdGoalSelect = document.getElementById('cd_goal');
+if(cdGoalSelect){
+  Object.keys(CAREER_SKILL_REQUIREMENTS).forEach(goal => {
+    const opt = document.createElement('option');
+    opt.value = goal; opt.textContent = goal;
+    cdGoalSelect.appendChild(opt);
+  });
+}
+
+// Skill checklist = the union of every skill required across all goals.
+const ALL_CAREER_SKILLS = Array.from(new Set(
+  Object.values(CAREER_SKILL_REQUIREMENTS).flatMap(g => g.skills)
+)).sort();
+const cdSkillGrid = document.getElementById('cdSkillGrid');
+if(cdSkillGrid) buildChecklist(cdSkillGrid, ALL_CAREER_SKILLS, 'cdskill');
+
+function renderCareerEngineResult({ goal, missing, haveCount, totalCount, estWeeks, probNow, probAfter }){
+  const box = document.getElementById('careerEngineResult');
+  box.classList.remove('empty');
+
+  const missingHTML = missing.length
+    ? `<div class="cr-badges">${missing.map(s => `<span class="cr-badge">${s}</span>`).join('')}</div>`
+    : `<div class="cr-badges"><span class="cr-badge covered">All required skills covered 🎉</span></div>`;
+
+  const timeLabel = missing.length === 0 ? 'Already goal-ready' : `${estWeeks} week${estWeeks === 1 ? '' : 's'}`;
+
+  box.innerHTML = `
+    <div class="cr-block">
+      <div class="cr-label">Current Goal</div>
+      <div class="cr-goal">${goal}</div>
+    </div>
+    <div class="cr-block">
+      <div class="cr-label">Missing Skills (${missing.length} of ${totalCount})</div>
+      ${missingHTML}
+    </div>
+    <div class="cr-row">
+      <div class="cr-block">
+        <div class="cr-label">Estimated Learning Time</div>
+        <div class="cr-value gold">${timeLabel}</div>
+      </div>
+      <div class="cr-block">
+        <div class="cr-label">Probability After Completion</div>
+        <div class="cr-value teal">${probAfter}%</div>
+      </div>
+    </div>
+    <div class="cr-block">
+      <div class="cr-label">Placement Probability — Now vs. After Closing the Gap</div>
+      <div class="cr-prob-track">
+        <div class="cr-prob-fill" style="width:${probAfter}%;"></div>
+        <div class="cr-prob-marker" style="left:${probNow}%;"></div>
+      </div>
+      <div class="cr-prob-caption"><span>Now: ${probNow}%</span><span>After: ${probAfter}%</span></div>
+    </div>
+    <div class="predict-tip">
+      <b>Do next</b> — ${missing.length === 0
+        ? `You already have every skill this path needs — focus on projects, interview prep, and applications.`
+        : `Start with <b style="color:var(--text-hi);font-weight:600;">${missing[0]}</b>, the first gap — closing it moves you noticeably closer to ${goal}.`}
+    </div>
+  `;
+}
+
+const runCareerEngineBtn = document.getElementById('runCareerEngineBtn');
+if(runCareerEngineBtn){
+  runCareerEngineBtn.addEventListener('click', () => {
+    const goal = cdGoalSelect.value;
+    const box = document.getElementById('careerEngineResult');
+    if(!goal){
+      box.classList.add('empty');
+      box.textContent = 'Please select a career goal first.';
+      return;
+    }
+    const req = CAREER_SKILL_REQUIREMENTS[goal];
+    const have = new Set(checkedValues('cdskill-check'));
+    const missing = req.skills.filter(s => !have.has(s));
+    const haveCount = req.skills.length - missing.length;
+    const totalCount = req.skills.length;
+    const coveragePct = (haveCount / totalCount) * 100;
+
+    // Realistic time estimate: skills are learned with some overlap/parallelism
+    // rather than strictly back-to-back, so the raw sum is scaled down.
+    const rawWeeks = missing.reduce((sum, s) => sum + (SKILL_LEARNING_WEEKS[s] || 2), 0);
+    const estWeeks = missing.length ? Math.max(1, Math.round(rawWeeks * 0.65)) : 0;
+
+    // Probability model: a goal-specific base rate, boosted by current skill
+    // coverage now, and boosted to (near) full coverage after completion —
+    // capped so no goal is ever presented as a guaranteed outcome.
+    const probNow = Math.round(Math.min(95, req.base + coveragePct * 0.5));
+    const probAfter = Math.round(Math.min(96, req.base + 45));
+
+    renderCareerEngineResult({ goal, missing, haveCount, totalCount, estWeeks, probNow, probAfter });
+  });
+}
+
+const resetCareerEngineBtn = document.getElementById('resetCareerEngineBtn');
+if(resetCareerEngineBtn){
+  resetCareerEngineBtn.addEventListener('click', () => {
+    if(cdGoalSelect) cdGoalSelect.value = '';
+    document.querySelectorAll('.cdskill-check').forEach(cb => cb.checked = false);
+    const box = document.getElementById('careerEngineResult');
+    box.classList.add('empty');
+    box.textContent = 'Pick a goal and check off your current skills, then click "Analyze My Career Path" to see your missing skills, learning time, and placement probability.';
+  });
+}
+
+/* ================================================================
+   BOOT — the app opens straight into the dashboard. No auth check.
+   ================================================================ */
+enterApp();
+</script>
+</body>
+</html>
